@@ -985,6 +985,17 @@ function ZeroSnowUILib:CreateWindow(config)
 	uiScale.Scale = 1
 	uiScale.Parent = mainFrame
 
+	local pageSyncFns: { () -> () } = {}
+	local paraRefreshFns: { () -> () } = {}
+	local function syncAllPages()
+		for _, fn in ipairs(paraRefreshFns) do
+			pcall(fn)
+		end
+		for _, fn in ipairs(pageSyncFns) do
+			pcall(fn)
+		end
+	end
+
 	local function getViewportSize(): Vector2
 		if screenGui.Parent and screenGui.AbsoluteSize.X > 50 and screenGui.AbsoluteSize.Y > 50 then
 			return screenGui.AbsoluteSize
@@ -996,16 +1007,17 @@ function ZeroSnowUILib:CreateWindow(config)
 		return Vector2.new(1280, 720)
 	end
 
+	local function computeTargetScale(vp: Vector2): number
+		local scaleX = (vp.X - 16) / WINDOW_W
+		local scaleY = (vp.Y - 16) / WINDOW_H
+		return math.clamp(math.round(math.min(1, scaleX, scaleY) * 100) / 100, 0.35, 1)
+	end
+
 	local clampingPos = false
 	local function clampPosition(x: number, y: number, hOverride: number?): (number, number)
 		local vp = getViewportSize()
 		local margin = 6
 		local refH = hOverride or currentWindowH
-		local fitScale = math.min(uiScale.Scale, (vp.X - margin * 2) / WINDOW_W, (vp.Y - margin * 2) / math.max(1, refH))
-		local safeScale = math.clamp(math.round(fitScale * 100) / 100, 0.35, 1)
-		if safeScale < uiScale.Scale - 0.005 then
-			uiScale.Scale = safeScale
-		end
 		local sc = math.max(0.1, uiScale.Scale)
 		local visW = WINDOW_W * sc
 		local visH = refH * sc
@@ -1036,23 +1048,30 @@ function ZeroSnowUILib:CreateWindow(config)
 		if vp.X <= 50 or vp.Y <= 50 then
 			return
 		end
+		local nextScale = computeTargetScale(vp)
 		local shouldCenter = (forceCenter == true) or (not hasCenteredOnce)
-		if not shouldCenter and (math.abs(vp.X - lastVp.X) <= 2 and math.abs(vp.Y - lastVp.Y) <= 2) then
+		local scaleChanged = math.abs(uiScale.Scale - nextScale) > 0.005
+		if not shouldCenter and not scaleChanged and (math.abs(vp.X - lastVp.X) <= 2 and math.abs(vp.Y - lastVp.Y) <= 2) then
 			return
 		end
 		lastVp = vp
 		hasCenteredOnce = true
-		local scaleX = (vp.X - 16) / WINDOW_W
-		local scaleY = (vp.Y - 16) / WINDOW_H
-		local nextScale = math.clamp(math.min(1, scaleX, scaleY), 0.35, 1)
-		uiScale.Scale = math.round(nextScale * 100) / 100
+		if scaleChanged then
+			uiScale.Scale = nextScale
+		end
 		if shouldCenter then
 			centerWindow()
 		else
 			local curPos = mainFrame.Position
 			applyClampedMainPosition(curPos.X.Offset, curPos.Y.Offset)
 		end
+		task.defer(syncAllPages)
 	end
+	track(uiScale:GetPropertyChangedSignal("Scale"):Connect(function()
+		if not destroyed then
+			task.defer(syncAllPages)
+		end
+	end))
 	updateResponsiveScale(true)
 	track(mainFrame:GetPropertyChangedSignal("Position"):Connect(function()
 		if clampingPos or destroyed then
@@ -1781,6 +1800,16 @@ function ZeroSnowUILib:CreateWindow(config)
 		return activeTabName
 	end
 
+	function Window:GetToggleKey(): Enum.KeyCode
+		return toggleKey
+	end
+
+	function Window:SetToggleKey(newKey: Enum.KeyCode)
+		if typeof(newKey) == "EnumItem" and newKey.EnumType == Enum.KeyCode then
+			toggleKey = newKey
+		end
+	end
+
 	function Window:OnTabChanged(cb: (string) -> ())
 		onTabChangedCb = cb
 	end
@@ -2009,7 +2038,7 @@ function ZeroSnowUILib:CreateWindow(config)
 		end
 	end))
 
-	local tabs: { { name: string, button: TextButton, stroke: UIStroke, grad: UIGradient, indicator: Frame, page: ScrollingFrame } } = {}
+	local tabs: { { name: string, button: TextButton, label: TextLabel, stroke: UIStroke, grad: UIGradient, indicator: Frame, page: ScrollingFrame, syncCanvas: () -> () } } = {}
 	local tabOrder = 0
 
 	local function selectTab(targetPage: ScrollingFrame)
@@ -2025,10 +2054,12 @@ function ZeroSnowUILib:CreateWindow(config)
 			if wasVisible ~= active then
 				item.page.Visible = active
 				item.grad.Enabled = active
-				item.button.Font = ((active) and (Enum.Font.GothamBold) or (Enum.Font.GothamSemibold))
+				item.label.Font = ((active) and (Enum.Font.GothamBold) or (Enum.Font.GothamSemibold))
 				tween(item.button, TWEEN_FAST, {
 					BackgroundColor3 = ((active) and (THEME.CardActive) or (THEME.SidebarBg)),
 					BackgroundTransparency = ((active) and (0) or (1)),
+				})
+				tween(item.label, TWEEN_FAST, {
 					TextColor3 = ((active) and (THEME.Text) or (THEME.SubText)),
 				})
 				tween(item.stroke, TWEEN_FAST, {
@@ -2037,6 +2068,10 @@ function ZeroSnowUILib:CreateWindow(config)
 				tween(item.indicator, TWEEN_FAST, {
 					BackgroundTransparency = ((active) and (0) or (1)),
 				})
+			end
+			if active and item.syncCanvas then
+				item.syncCanvas()
+				task.defer(item.syncCanvas)
 			end
 		end
 		if onTabChangedCb and activeTabName ~= "" then
@@ -2055,12 +2090,7 @@ function ZeroSnowUILib:CreateWindow(config)
 		tabBtn.BackgroundColor3 = THEME.SidebarBg
 		tabBtn.BackgroundTransparency = 1
 		tabBtn.BorderSizePixel = 0
-		tabBtn.Text = "   " .. tabName
-		tabBtn.Font = Enum.Font.GothamSemibold
-		tabBtn.TextSize = 12
-		tabBtn.TextColor3 = THEME.SubText
-		tabBtn.TextXAlignment = Enum.TextXAlignment.Left
-		tabBtn.TextTruncate = Enum.TextTruncate.AtEnd
+		tabBtn.Text = ""
 		tabBtn.AutoButtonColor = false
 		tabBtn.Parent = tabList
 		makeCorner(tabBtn, 8)
@@ -2074,6 +2104,21 @@ function ZeroSnowUILib:CreateWindow(config)
 			0
 		)
 		tabGrad.Enabled = false
+
+		local tabLabel = Instance.new("TextLabel")
+		tabLabel.Name = "TabLabel"
+		tabLabel.Active = false
+		tabLabel.BackgroundTransparency = 1
+		tabLabel.Position = UDim2.fromOffset(14, 0)
+		tabLabel.Size = UDim2.new(1, -20, 1, 0)
+		tabLabel.Font = Enum.Font.GothamSemibold
+		tabLabel.Text = tabName
+		tabLabel.TextSize = 12
+		tabLabel.TextColor3 = THEME.SubText
+		tabLabel.TextXAlignment = Enum.TextXAlignment.Left
+		tabLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		tabLabel.ZIndex = tabBtn.ZIndex + 1
+		tabLabel.Parent = tabBtn
 
 		local indicator = Instance.new("Frame")
 		indicator.Active = false
@@ -2096,12 +2141,14 @@ function ZeroSnowUILib:CreateWindow(config)
 		if not isTouchOnly then
 			track(tabBtn.MouseEnter:Connect(function()
 				if activeTabName ~= tabName then
-					tween(tabBtn, TWEEN_FAST, { BackgroundColor3 = THEME.CardBg, BackgroundTransparency = 0.25, TextColor3 = THEME.Text })
+					tween(tabBtn, TWEEN_FAST, { BackgroundColor3 = THEME.CardBg, BackgroundTransparency = 0.25 })
+					tween(tabLabel, TWEEN_FAST, { TextColor3 = THEME.Text })
 				end
 			end))
 			track(tabBtn.MouseLeave:Connect(function()
 				if activeTabName ~= tabName then
-					tween(tabBtn, TWEEN_FAST, { BackgroundColor3 = THEME.SidebarBg, BackgroundTransparency = 1, TextColor3 = THEME.SubText })
+					tween(tabBtn, TWEEN_FAST, { BackgroundColor3 = THEME.SidebarBg, BackgroundTransparency = 1 })
+					tween(tabLabel, TWEEN_FAST, { TextColor3 = THEME.SubText })
 				end
 			end))
 		end
@@ -2131,8 +2178,10 @@ function ZeroSnowUILib:CreateWindow(config)
 		pageLayout.Parent = page
 
 		local function syncPageCanvas()
-			page.CanvasSize = UDim2.fromOffset(0, math.ceil(pageLayout.AbsoluteContentSize.Y) + 32)
+			local sc = math.max(0.1, uiScale.Scale)
+			page.CanvasSize = UDim2.fromOffset(0, math.ceil(pageLayout.AbsoluteContentSize.Y / sc) + 32)
 		end
+		table.insert(pageSyncFns, syncPageCanvas)
 		track(pageLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncPageCanvas))
 		task.defer(syncPageCanvas)
 
@@ -2145,10 +2194,12 @@ function ZeroSnowUILib:CreateWindow(config)
 		table.insert(tabs, {
 			name = tabName,
 			button = tabBtn,
+			label = tabLabel,
 			stroke = tabStroke,
 			grad = tabGrad,
 			indicator = indicator,
 			page = page,
+			syncCanvas = syncPageCanvas,
 		})
 
 		bindScrollSafeTap(tabBtn, { tabList }, function()
@@ -2229,9 +2280,10 @@ function ZeroSnowUILib:CreateWindow(config)
 			return secRow
 		end
 
-		function Tab:CreateParagraph(paraCfg: { Title: string?, Content: string?, FixedHeight: number?, AccentColor: Color3? })
+		function Tab:CreateParagraph(paraCfg: { Title: string?, Content: string?, FixedHeight: number?, MinHeight: number?, AccentColor: Color3? })
 			local fixedH = paraCfg.FixedHeight
 			local isFixed = fixedH ~= nil and fixedH > 0
+			local minH = paraCfg.MinHeight or 64
 			local accentCol = paraCfg.AccentColor or THEME.Accent
 
 			local card = Instance.new("Frame")
@@ -2239,7 +2291,7 @@ function ZeroSnowUILib:CreateWindow(config)
 				card.Size = UDim2.new(1, 0, 0, fixedH :: number)
 				card.ClipsDescendants = true
 			else
-				card.Size = UDim2.new(1, 0, 0, 64)
+				card.Size = UDim2.new(1, 0, 0, minH)
 			end
 			card.AutomaticSize = Enum.AutomaticSize.None
 			card.Active = false
@@ -2297,6 +2349,7 @@ function ZeroSnowUILib:CreateWindow(config)
 				pBody.TextTruncate = Enum.TextTruncate.AtEnd
 			else
 				pBody.Size = UDim2.new(1, 0, 0, 30)
+				pBody.TextTruncate = Enum.TextTruncate.None
 			end
 			pBody.BackgroundTransparency = 1
 			pBody.Font = Enum.Font.Gotham
@@ -2318,11 +2371,12 @@ function ZeroSnowUILib:CreateWindow(config)
 				local sz = TextService:GetTextSize(pBody.Text, 12, Enum.Font.Gotham, Vector2.new(wrapW, 20000))
 				local bodyH = math.max(16, math.ceil(sz.Y) + 4)
 				pBody.Size = UDim2.new(1, 0, 0, bodyH)
-				card.Size = UDim2.new(1, 0, 0, 9 + 19 + bodyH + 11)
+				card.Size = UDim2.new(1, 0, 0, math.max(minH, 9 + 19 + bodyH + 11))
 				syncPageCanvas()
 			end
 
 			if not isFixed then
+				table.insert(paraRefreshFns, updateParaHeight)
 				updateParaHeight()
 				task.defer(updateParaHeight)
 				track(page:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateParaHeight))
@@ -2463,6 +2517,7 @@ function ZeroSnowUILib:CreateWindow(config)
 				local baseBg = ((hasTint) and (THEME.TopbarBg) or (THEME.CardBg))
 
 				local b = Instance.new("TextButton")
+				b.Name = "Btn_" .. tostring(idx)
 				b.Size = UDim2.new(btnScale, -btnDeduction, 1, 0)
 				b.Position = UDim2.new((idx - 1) * btnScale, (idx - 1) * (gap - btnDeduction), 0, 0)
 				b.BackgroundColor3 = baseBg
@@ -2693,6 +2748,7 @@ function ZeroSnowUILib:CreateWindow(config)
 			valLabel.Text = formatNumber(currentVal, inc, sldCfg.Suffix)
 			valLabel.TextColor3 = THEME.AccentLight
 			valLabel.TextSize = 12
+			valLabel.TextTruncate = Enum.TextTruncate.AtEnd
 			valLabel.Parent = valBadge
 
 			local hitArea = Instance.new("TextButton")
@@ -3060,7 +3116,8 @@ function ZeroSnowUILib:CreateWindow(config)
 			optLayout.Parent = optScroll
 
 			local function syncOptCanvas()
-				optScroll.CanvasSize = UDim2.fromOffset(0, math.ceil(optLayout.AbsoluteContentSize.Y) + 6)
+				local sc = math.max(0.1, uiScale.Scale)
+				optScroll.CanvasSize = UDim2.fromOffset(0, math.ceil(optLayout.AbsoluteContentSize.Y / sc) + 6)
 			end
 			track(optLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncOptCanvas))
 
@@ -3074,7 +3131,8 @@ function ZeroSnowUILib:CreateWindow(config)
 			end
 			if not isTouchOnly then
 				track(optScroll.MouseEnter:Connect(function()
-					if open and not optHoverLocked and optScroll.CanvasSize.Y.Offset > optScroll.AbsoluteWindowSize.Y then
+					local sc = math.max(0.1, uiScale.Scale)
+					if open and not optHoverLocked and optScroll.CanvasSize.Y.Offset > math.ceil(optScroll.AbsoluteWindowSize.Y / sc) then
 						optHoverLocked = true
 						setScrollLock(true)
 					end
@@ -3273,7 +3331,8 @@ function ZeroSnowUILib:CreateWindow(config)
 					end
 					syncPageCanvas()
 					if page.Parent then
-						local maxCanvasY = math.max(0, page.AbsoluteCanvasSize.Y - page.AbsoluteSize.Y)
+						local sc = math.max(0.1, uiScale.Scale)
+						local maxCanvasY = math.max(0, (page.AbsoluteCanvasSize.Y - page.AbsoluteSize.Y) / sc)
 						page.CanvasPosition = Vector2.new(0, math.clamp(prevCanvasY, 0, maxCanvasY))
 					end
 				end)
@@ -3356,7 +3415,7 @@ function ZeroSnowUILib:CreateWindow(config)
 				task.defer(syncOptCanvas)
 			end
 
-			function handle:Refresh(newOptions: { string }, preserveSelection: boolean?)
+			function handle:Refresh(newOptions: { string }, preserveSelection: boolean?, skipCallback: boolean?)
 				local kept: { string } = {}
 				if preserveSelection then
 					if isMulti then
@@ -3386,7 +3445,7 @@ function ZeroSnowUILib:CreateWindow(config)
 					selected = kept[1] or (((allowEmpty) and ("") or ((options[1] or ""))))
 				end
 				refreshOptionVisuals()
-				if drpCfg.Callback then
+				if not skipCallback and drpCfg.Callback then
 					if isMulti then
 						task.spawn(drpCfg.Callback, copySelectedOrder(), selected)
 					else
@@ -3567,64 +3626,119 @@ local GameBridge = (function()
 	local LocalPlayer = Players.LocalPlayer
 	local moduleCache: { [Instance]: any } = {}
 	local bridgeCache: { [string]: any } = {}
+	local waitedPaths: { [string]: boolean } = {}
+	local playerDataCache: { [string]: any }? = nil
+	local playerDataCallbacks: { (any?) -> () } = {}
+	local pdBridgeConn: any = nil
+	local pdSyncStarted = false
+	local destroyed = false
 
 	local Bridge = {}
+
+	local function resolveChildBounded(parent: Instance?, name: string, cacheKey: string, timeoutSec: number): Instance?
+		if not parent then
+			return nil
+		end
+		local child = parent:FindFirstChild(name)
+		if child then
+			return child
+		end
+		if not waitedPaths[cacheKey] then
+			waitedPaths[cacheKey] = true
+			local okW, waited = pcall(function()
+				return parent:WaitForChild(name, timeoutSec)
+			end)
+			if okW and waited then
+				return waited
+			end
+		end
+		return parent:FindFirstChild(name)
+	end
+
+	local function lookupDataPath(root: any, path: string): any
+		if type(root) ~= "table" then
+			return nil
+		end
+		local cur: any = root
+		for _, seg in ipairs(string.split(path, "/")) do
+			if type(cur) ~= "table" then
+				return nil
+			end
+			cur = cur[seg]
+			if cur == nil then
+				return nil
+			end
+		end
+		return cur
+	end
 
 	function Bridge:SafeRequire(inst: Instance?): any
 		if not inst or not inst:IsA("ModuleScript") then
 			return nil
 		end
 		if moduleCache[inst] ~= nil then
-			return moduleCache[inst] or nil
+			return moduleCache[inst]
 		end
 		local ok, res = pcall(require, inst)
 		if ok and res ~= nil then
 			moduleCache[inst] = res
 			return res
 		end
-		moduleCache[inst] = false
 		return nil
 	end
 
 	function Bridge:GetSharedData(relPath: string): any
-		local root = ReplicatedStorage:FindFirstChild("Shared")
-		local cur: Instance? = root and root:FindFirstChild("Data")
+		local root = resolveChildBounded(ReplicatedStorage, "Shared", "RS/Shared", 1.2)
+		local cur: Instance? = resolveChildBounded(root, "Data", "RS/Shared/Data", 0.8)
 		if not cur then
 			return nil
 		end
+		local walkKey = "RS/Shared/Data"
 		for _, part in ipairs(string.split(relPath, "/")) do
-			cur = cur and cur:FindFirstChild(part)
+			walkKey = walkKey .. "/" .. part
+			cur = resolveChildBounded(cur, part, walkKey, 0.35)
+			if not cur then
+				return nil
+			end
 		end
 		return self:SafeRequire(cur)
 	end
 
 	function Bridge:GetNetwork(name: string): any
-		local shared = ReplicatedStorage:FindFirstChild("Shared")
-		local net = shared and shared:FindFirstChild("Network")
-		return self:SafeRequire(net and net:FindFirstChild(name))
+		local shared = resolveChildBounded(ReplicatedStorage, "Shared", "RS/Shared", 1.2)
+		local net = resolveChildBounded(shared, "Network", "RS/Shared/Network", 0.8)
+		local target = resolveChildBounded(net, name, "RS/Shared/Network/" .. name, 0.35)
+		return self:SafeRequire(target)
 	end
 
 	function Bridge:GetController(relPath: string, isPlaceClient: boolean?): any
-		local base = ReplicatedStorage:FindFirstChild(isPlaceClient and "PlaceClient" or "Client")
-		local cur: Instance? = base and base:FindFirstChild("Features")
+		local baseName = isPlaceClient and "PlaceClient" or "Client"
+		local base = resolveChildBounded(ReplicatedStorage, baseName, "RS/" .. baseName, 1.0)
+		local cur: Instance? = resolveChildBounded(base, "Features", "RS/" .. baseName .. "/Features", 0.6)
 		if not cur then
 			return nil
 		end
+		local walkKey = "RS/" .. baseName .. "/Features"
 		for _, part in ipairs(string.split(relPath, "/")) do
-			cur = cur and cur:FindFirstChild(part)
+			walkKey = walkKey .. "/" .. part
+			cur = resolveChildBounded(cur, part, walkKey, 0.25)
+			if not cur then
+				return nil
+			end
 		end
 		return self:SafeRequire(cur)
 	end
 
 	function Bridge:GetClientBridge(name: string): any
 		if bridgeCache[name] ~= nil then
-			return bridgeCache[name] or nil
+			return bridgeCache[name]
 		end
-		local pkgs = ReplicatedStorage:FindFirstChild("Packages")
-		local bnMod = self:SafeRequire(pkgs and pkgs:FindFirstChild("BridgeNet"))
+		local pkgs = resolveChildBounded(ReplicatedStorage, "Packages", "RS/Packages", 1.2)
+		local bnInst = resolveChildBounded(pkgs, "BridgeNet", "RS/Packages/BridgeNet", 0.8)
+		local bnMod = self:SafeRequire(bnInst)
 		if type(bnMod) == "table" and type(bnMod.ClientBridge) == "function" then
 			local ok, b = pcall(bnMod.ClientBridge, name)
-			if ok and b then
+			if ok and b ~= nil then
 				bridgeCache[name] = b
 				return b
 			end
@@ -3643,26 +3757,77 @@ local GameBridge = (function()
 		return false
 	end
 
+	function Bridge:OnPlayerDataUpdated(cb: (any?) -> ())
+		if type(cb) == "function" then
+			table.insert(playerDataCallbacks, cb)
+		end
+	end
+
+	function Bridge:InitPlayerDataSync()
+		if pdSyncStarted or destroyed then
+			return
+		end
+		local pdBridge = self:GetClientBridge("PlayerData")
+		if not pdBridge then
+			return
+		end
+		pdSyncStarted = true
+		pcall(function()
+			if type(pdBridge.Connect) == "function" then
+				pdBridgeConn = pdBridge:Connect(function(pkt)
+					if destroyed or type(pkt) ~= "table" then
+						return
+					end
+					if pkt.Type == "Update" and type(pkt.Data) == "table" then
+						playerDataCache = pkt.Data
+						for _, fn in ipairs(playerDataCallbacks) do
+							task.spawn(fn, pkt.PathVal)
+						end
+					end
+				end)
+			end
+			if type(pdBridge.Fire) == "function" then
+				pdBridge:Fire({ Type = "RequestUpdate" })
+			end
+		end)
+		task.delay(1.5, function()
+			if not destroyed and playerDataCache == nil then
+				self:FireClientBridge("PlayerData", { Type = "RequestUpdate" })
+			end
+		end)
+	end
+
 	function Bridge:GetPlayerDataController(): any
 		return self:GetController("Data/PlayerDataController", false)
 	end
 
-	function Bridge:GetDataKey(path: string): any
+	function Bridge:IsPlayerDataControllerLoaded(): boolean
 		local pdc = self:GetPlayerDataController()
-		if not pdc or type(pdc.Data) ~= "table" then
-			return nil
+		if type(pdc) == "table" and type(pdc.IsLoaded) == "function" then
+			local ok, res = pcall(pdc.IsLoaded, pdc)
+			return ok and res == true
 		end
-		local cur: any = pdc.Data
-		for _, seg in ipairs(string.split(path, "/")) do
-			if type(cur) ~= "table" then
-				return nil
-			end
-			cur = cur[seg]
-			if cur == nil then
-				return nil
-			end
+		return false
+	end
+
+	function Bridge:HasPlayerData(): boolean
+		if type(playerDataCache) == "table" and next(playerDataCache) ~= nil then
+			return true
 		end
-		return cur
+		local pdc = self:GetPlayerDataController()
+		return type(pdc) == "table" and type(pdc.Data) == "table" and next(pdc.Data) ~= nil
+	end
+
+	function Bridge:GetDataKey(path: string): any
+		local cachedVal = lookupDataPath(playerDataCache, path)
+		if cachedVal ~= nil then
+			return cachedVal
+		end
+		local pdc = self:GetPlayerDataController()
+		if type(pdc) == "table" and type(pdc.Data) == "table" then
+			return lookupDataPath(pdc.Data, path)
+		end
+		return nil
 	end
 
 	function Bridge:GetCharacterParts(): (Model?, BasePart?, Humanoid?)
@@ -3710,6 +3875,11 @@ local GameBridge = (function()
 				execFire = g.fireproximityprompt
 			elseif type(rawget(_G, "fireproximityprompt")) == "function" then
 				execFire = rawget(_G, "fireproximityprompt")
+			else
+				local fenv = getfenv and getfenv(0)
+				if type(fenv) == "table" and type(fenv.fireproximityprompt) == "function" then
+					execFire = fenv.fireproximityprompt
+				end
 			end
 		end)
 		if type(execFire) == "function" then
@@ -3737,12 +3907,74 @@ local GameBridge = (function()
 		return (s and s:IsA("Folder")) and s or nil
 	end
 
+	function Bridge:FindScriptablePrompt(promptNames: { string }): ProximityPrompt?
+		local s = self:GetScriptables()
+		for _, pName in ipairs(promptNames) do
+			if s then
+				local found = s:FindFirstChild(pName, true)
+				if found and found:IsA("ProximityPrompt") then
+					return found
+				end
+			end
+			local wsFound = Workspace:FindFirstChild(pName, true)
+			if wsFound and wsFound:IsA("ProximityPrompt") then
+				return wsFound
+			end
+		end
+		return nil
+	end
+
+	function Bridge:EnablePlayerGuiFallback(guiNames: { string }): (boolean, string?)
+		local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+		if not pg then
+			return false, nil
+		end
+		for _, name in ipairs(guiNames) do
+			local gui = pg:FindFirstChild(name)
+			if gui and gui:IsA("ScreenGui") then
+				pcall(function()
+					gui.Enabled = true
+				end)
+				return true, gui.Name
+			end
+		end
+		local lowerTargets: { [string]: boolean } = {}
+		for _, name in ipairs(guiNames) do
+			lowerTargets[string.lower(name)] = true
+		end
+		for _, ch in ipairs(pg:GetChildren()) do
+			if ch:IsA("ScreenGui") and lowerTargets[string.lower(ch.Name)] then
+				pcall(function()
+					ch.Enabled = true
+				end)
+				return true, ch.Name
+			end
+		end
+		return false, nil
+	end
+
+	function Bridge:Destroy()
+		destroyed = true
+		if pdBridgeConn and type(pdBridgeConn.Disconnect) == "function" then
+			pcall(function()
+				pdBridgeConn:Disconnect()
+			end)
+			pdBridgeConn = nil
+		end
+		table.clear(playerDataCallbacks)
+	end
+
+	task.spawn(function()
+		Bridge:InitPlayerDataSync()
+	end)
+
 	return Bridge
 end)()
 
 -- === MODULE: LobbyQueueModule ===
 local LobbyQueue = (function()
 	local Players = game:GetService("Players")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
 	local LocalPlayer = Players.LocalPlayer
 
 	local QueueMod = {}
@@ -3763,6 +3995,11 @@ local LobbyQueue = (function()
 		{ Label = "Special Grade", Id = "SpecialGrade" },
 		{ Label = "Challenge", Id = "Challenge" },
 	}
+	local MODE_ID_BY_DEST = {
+		Main = "Battlegrounds",
+		PVELobby = "PvE",
+		MatchmakingLobby = "Ranked",
+	}
 
 	local config = {
 		EventId = "AlienSorcererInvasion",
@@ -3774,28 +4011,47 @@ local LobbyQueue = (function()
 		AutoJoinPad = false,
 		AutoConfirm = false,
 		AutoAcceptPortal = false,
+		AutoIntroSkip = false,
+		AutoPickAugment = false,
+		AutoRevive = false,
 	}
 
 	local currentSession: any = nil
+	local currentRunSnap: any = nil
+	local currentRunDecision: any = nil
 	local lastPortalPromptId: number? = nil
+	local pendingModePortalDest: string? = nil
+	local pendingModePortalUntil = 0
 	local lastConfirmedKey = ""
+	local lastQueueError = ""
+	local lastIntroVoteAt = 0
+	local lastSelfReviveAt = 0
+	local lastAugmentPickKey = ""
 	local running = true
-	local listenersBound = false
+	local queueListenersBound = false
+	local portalListenersBound = false
+	local runListenersBound = false
 
 	local function resolveEventMaps()
 		local qd = GameBridge:GetSharedData("PVE/QueueDefinitions")
 		local labels: { string } = {}
 		local labelToId: { [string]: string } = {}
 		local idToLabel: { [string]: string } = {}
-		if qd and type(qd.EventOrder) == "table" and type(qd.Events) == "table" then
+		if type(qd) == "table" and type(qd.EventOrder) == "table" and type(qd.Events) == "table" then
 			for _, id in ipairs(qd.EventOrder) do
-				local def = qd.Events[id]
-				local disp = (def and def.DisplayName) or id
-				local playable = (type(qd.IsEventPlayable) ~= "function") or qd.IsEventPlayable(id)
-				local lbl = playable and disp or (disp .. " [Locked]")
-				table.insert(labels, lbl)
-				labelToId[lbl] = id
-				idToLabel[id] = lbl
+				if type(id) == "string" and id ~= "" then
+					local def = qd.Events[id]
+					local disp = (type(def) == "table" and type(def.DisplayName) == "string" and def.DisplayName ~= "") and def.DisplayName or id
+					local playable = true
+					if type(qd.IsEventPlayable) == "function" then
+						local okP, resP = pcall(qd.IsEventPlayable, id)
+						playable = okP and (resP == true)
+					end
+					local lbl = playable and disp or (disp .. " [Locked]")
+					table.insert(labels, lbl)
+					labelToId[lbl] = id
+					idToLabel[id] = lbl
+				end
 			end
 		end
 		if #labels == 0 then
@@ -3813,13 +4069,15 @@ local LobbyQueue = (function()
 		local labels: { string } = {}
 		local labelToId: { [string]: string } = {}
 		local idToLabel: { [string]: string } = {}
-		if diffs and type(diffs.Order) == "table" and type(diffs.Definitions) == "table" then
+		if type(diffs) == "table" and type(diffs.Order) == "table" and type(diffs.Definitions) == "table" then
 			for _, id in ipairs(diffs.Order) do
-				local def = diffs.Definitions[id]
-				local lbl = (def and def.DisplayName) or id
-				table.insert(labels, lbl)
-				labelToId[lbl] = id
-				idToLabel[id] = lbl
+				if type(id) == "string" and id ~= "" then
+					local def = diffs.Definitions[id]
+					local lbl = (type(def) == "table" and type(def.DisplayName) == "string" and def.DisplayName ~= "") and def.DisplayName or id
+					table.insert(labels, lbl)
+					labelToId[lbl] = id
+					idToLabel[id] = lbl
+				end
 			end
 		end
 		if #labels == 0 then
@@ -3834,14 +4092,14 @@ local LobbyQueue = (function()
 
 	local function getLiveSession(): any
 		local qc = GameBridge:GetController("QueueController", true)
-		if qc and qc.Session then
+		if type(qc) == "table" and type(qc.Session) == "table" then
 			currentSession = qc.Session
 		end
 		return currentSession
 	end
 
 	local function isInRoster(sess: any): boolean
-		if not sess or type(sess.rosterUserIds) ~= "table" or not LocalPlayer then
+		if type(sess) ~= "table" or type(sess.rosterUserIds) ~= "table" or not LocalPlayer then
 			return false
 		end
 		return table.find(sess.rosterUserIds, LocalPlayer.UserId) ~= nil
@@ -3852,73 +4110,231 @@ local LobbyQueue = (function()
 			return false
 		end
 		local hc = GameBridge:GetSharedData("PVE/Hardcore")
-		if hc and type(hc.Allows) == "function" then
-			return hc.Allows(config.DifficultyId) == true
+		if type(hc) == "table" and type(hc.Allows) == "function" then
+			local okH, resH = pcall(hc.Allows, config.DifficultyId)
+			if okH then
+				return resH == true
+			end
 		end
 		return config.DifficultyId == "Grade1" or config.DifficultyId == "SpecialGrade" or config.DifficultyId == "Challenge"
 	end
 
-	local function bindListeners()
-		if listenersBound then
-			return
-		end
-		listenersBound = true
-		pcall(function()
-			local pveQueue = GameBridge:GetNetwork("PVEQueue")
-			if pveQueue then
-				if pveQueue.Snapshot and pveQueue.Snapshot.listen then
-					pveQueue.Snapshot.listen(function(snap)
-						if not running then
-							return
-						end
-						currentSession = snap
-						if config.AutoConfirm and snap and snap.state == "Choosing" and isInRoster(snap) then
-							local key = tostring(snap.sessionId) .. ":" .. tostring(snap.revision)
-							if key ~= lastConfirmedKey then
-								task.delay(0.18, function()
-									if running and config.AutoConfirm then
-										QueueMod:ConfirmQueue(false)
-									end
-								end)
-							end
-						end
-					end)
-				end
-				if pveQueue.Closed and pveQueue.Closed.listen then
-					pveQueue.Closed.listen(function(closed)
-						if not running then
-							return
-						end
-						if currentSession and closed and closed.sessionId == currentSession.sessionId then
-							currentSession = nil
-							lastConfirmedKey = ""
-						end
-					end)
+	function QueueMod:GetMutatorSummary(diffId: string?): string
+		local targetDiff = diffId or config.DifficultyId
+		local muts = GameBridge:GetSharedData("PVE/Mutators")
+		local diffs = GameBridge:GetSharedData("PVE/Difficulties")
+		local ids: { string } = {}
+		if type(muts) == "table" and type(muts.ListEligible) == "function" then
+			local okM, list = pcall(muts.ListEligible, targetDiff)
+			if okM and type(list) == "table" then
+				for _, id in ipairs(list) do
+					if type(id) == "string" then
+						table.insert(ids, id)
+					end
 				end
 			end
-			local pvePortal = GameBridge:GetNetwork("PVEPortal")
-			if pvePortal and pvePortal.Prompt and pvePortal.Prompt.listen then
-				pvePortal.Prompt.listen(function(promptData)
-					if not running or not promptData then
-						return
+		end
+		if #ids == 0 and type(diffs) == "table" and type(diffs.Definitions) == "table" then
+			local def = diffs.Definitions[targetDiff]
+			if type(def) == "table" and type(def.Pool) == "table" then
+				for _, id in ipairs(def.Pool) do
+					if type(id) == "string" then
+						table.insert(ids, id)
 					end
-					lastPortalPromptId = promptData.promptId
-					if config.AutoAcceptPortal and pvePortal.Respond and pvePortal.Respond.send then
-						task.defer(function()
-							pcall(function()
-								pvePortal.Respond.send({
-									promptId = promptData.promptId,
-									accepted = true,
-								})
-							end)
+				end
+			end
+		end
+		if #ids == 0 then
+			return "Random wave mutators (when eligible)"
+		end
+		local names: { string } = {}
+		local defs = type(muts) == "table" and type(muts.Definitions) == "table" and muts.Definitions or nil
+		for _, id in ipairs(ids) do
+			local mDef = defs and defs[id]
+			local disp = (type(mDef) == "table" and type(mDef.Name) == "string") and mDef.Name or id
+			table.insert(names, disp)
+		end
+		return table.concat(names, ", ")
+	end
+
+	local function bindListeners()
+		if not queueListenersBound then
+			local pveQueue = GameBridge:GetNetwork("PVEQueue")
+			if type(pveQueue) == "table" then
+				queueListenersBound = true
+				pcall(function()
+					if pveQueue.Snapshot and type(pveQueue.Snapshot.listen) == "function" then
+						pveQueue.Snapshot.listen(function(snap)
+							if not running or type(snap) ~= "table" then
+								return
+							end
+							currentSession = snap
+							if type(snap.error) == "string" and snap.error ~= "" then
+								lastQueueError = snap.error
+							end
+							if config.AutoConfirm and snap.state == "Choosing" and isInRoster(snap) then
+								local key = tostring(snap.sessionId) .. ":" .. tostring(snap.revision)
+								if key ~= lastConfirmedKey then
+									task.delay(0.18, function()
+										if running and config.AutoConfirm then
+											QueueMod:ConfirmQueue(false)
+										end
+									end)
+								end
+							end
+						end)
+					end
+					if pveQueue.Error and type(pveQueue.Error.listen) == "function" then
+						pveQueue.Error.listen(function(errPkt)
+							if not running or type(errPkt) ~= "table" then
+								return
+							end
+							local code = tostring(errPkt.code or "QueueError")
+							lastQueueError = code
 							if notifyCb then
-								notifyCb("PVE Portal", "Auto-accepted travel to " .. tostring(promptData.destination), Color3.fromRGB(52, 211, 153), 2.5)
+								notifyCb("PVE Queue Error", code, Color3.fromRGB(248, 113, 113), 3.5)
+							end
+						end)
+					end
+					if pveQueue.Closed and type(pveQueue.Closed.listen) == "function" then
+						pveQueue.Closed.listen(function(closed)
+							if not running then
+								return
+							end
+							if currentSession and type(closed) == "table" and closed.sessionId == currentSession.sessionId then
+								currentSession = nil
+								lastConfirmedKey = ""
 							end
 						end)
 					end
 				end)
 			end
-		end)
+		end
+
+		if not portalListenersBound then
+			local pvePortal = GameBridge:GetNetwork("PVEPortal")
+			if type(pvePortal) == "table" then
+				portalListenersBound = true
+				pcall(function()
+					if pvePortal.Prompt and type(pvePortal.Prompt.listen) == "function" then
+						pvePortal.Prompt.listen(function(promptData)
+							if not running or type(promptData) ~= "table" then
+								return
+							end
+							lastPortalPromptId = promptData.promptId
+							local dest = tostring(promptData.destination or "")
+							local shouldAuto = config.AutoAcceptPortal
+								or (pendingModePortalDest ~= nil and os.clock() < pendingModePortalUntil and (pendingModePortalDest == dest or dest ~= ""))
+							if shouldAuto and pvePortal.Respond and type(pvePortal.Respond.send) == "function" then
+								pendingModePortalDest = nil
+								pendingModePortalUntil = 0
+								task.defer(function()
+									pcall(function()
+										pvePortal.Respond.send({
+											promptId = promptData.promptId,
+											accepted = true,
+										})
+									end)
+									if notifyCb then
+										notifyCb("PVE Portal", "Accepted travel to " .. dest, Color3.fromRGB(52, 211, 153), 2.5)
+									end
+								end)
+							end
+						end)
+					end
+					if pvePortal.TravelFailed and type(pvePortal.TravelFailed.listen) == "function" then
+						pvePortal.TravelFailed.listen(function(pkt)
+							if not running or type(pkt) ~= "table" then
+								return
+							end
+							if notifyCb then
+								notifyCb("PVE Portal", "Portal travel failed (#" .. tostring(pkt.promptId or "?") .. ")", Color3.fromRGB(248, 113, 113), 3)
+							end
+						end)
+					end
+				end)
+			end
+		end
+
+		if not runListenersBound then
+			local pveRun = GameBridge:GetNetwork("PVERun")
+			if type(pveRun) == "table" then
+				runListenersBound = true
+				pcall(function()
+					if pveRun.Snapshot and type(pveRun.Snapshot.listen) == "function" then
+						pveRun.Snapshot.listen(function(snap)
+							if running and type(snap) == "table" then
+								currentRunSnap = snap
+							end
+						end)
+					end
+					if pveRun.DecisionState and type(pveRun.DecisionState.listen) == "function" then
+						pveRun.DecisionState.listen(function(dec)
+							if running and type(dec) == "table" then
+								currentRunDecision = dec
+							end
+						end)
+					end
+					if pveRun.IntroSkipState and type(pveRun.IntroSkipState.listen) == "function" then
+						pveRun.IntroSkipState.listen(function(st)
+							if not running or type(st) ~= "table" then
+								return
+							end
+							if config.AutoIntroSkip and st.open == true and (os.clock() - lastIntroVoteAt >= 3.0) then
+								QueueMod:VoteIntroSkip(true)
+							end
+						end)
+					end
+					if pveRun.AugmentOffer and type(pveRun.AugmentOffer.listen) == "function" then
+						pveRun.AugmentOffer.listen(function(offer)
+							if not running or type(offer) ~= "table" then
+								return
+							end
+							if config.AutoPickAugment and type(offer.cards) == "table" and #offer.cards >= 1 then
+								local key = tostring(offer.offerId) .. ":" .. tostring(offer.pickNumber)
+								if key ~= lastAugmentPickKey then
+									lastAugmentPickKey = key
+									local offerId = offer.offerId
+									local firstCard = offer.cards[1]
+									task.delay(0.18, function()
+										if not running or not config.AutoPickAugment then
+											return
+										end
+										local net = GameBridge:GetNetwork("PVERun")
+										if net and net.AugmentPick and type(net.AugmentPick.send) == "function" then
+											local ok = pcall(function()
+												net.AugmentPick.send({
+													offerId = offerId,
+													index = 1,
+												})
+											end)
+											if ok and notifyCb then
+												local cardId = type(firstCard) == "table" and tostring(firstCard.id or "Card 1") or "Card 1"
+												notifyCb("Auto Augment", "Picked " .. cardId, Color3.fromRGB(52, 211, 153), 2)
+											end
+										end
+									end)
+								end
+							end
+						end)
+					end
+					if pveRun.EnterSpectate and type(pveRun.EnterSpectate.listen) == "function" then
+						pveRun.EnterSpectate.listen(function(spec)
+							if not running or type(spec) ~= "table" then
+								return
+							end
+							if config.AutoRevive and spec.freeRevive == true and (os.clock() - lastSelfReviveAt >= 2.0) then
+								task.delay(0.2, function()
+									if running and config.AutoRevive then
+										QueueMod:RequestSelfRevive(true)
+									end
+								end)
+							end
+						end)
+					end
+				end)
+			end
+		end
 	end
 
 	function QueueMod:SetNotifyCallback(cb)
@@ -3938,15 +4354,19 @@ local LobbyQueue = (function()
 	end
 
 	function QueueMod:SetEventId(id: string)
-		config.EventId = id
+		if type(id) == "string" and id ~= "" then
+			config.EventId = id
+		end
 	end
 
 	function QueueMod:SetDifficultyId(id: string)
-		config.DifficultyId = id
+		if type(id) == "string" and id ~= "" then
+			config.DifficultyId = id
+		end
 	end
 
 	function QueueMod:SetPartySize(n: number)
-		config.PartySize = math.clamp(math.round(n), 1, 4)
+		config.PartySize = math.clamp(math.round(tonumber(n) or 4), 1, 4)
 	end
 
 	function QueueMod:SetFriendsOnly(b: boolean)
@@ -3973,8 +4393,195 @@ local LobbyQueue = (function()
 		config.AutoAcceptPortal = b == true
 	end
 
+	function QueueMod:SetAutoIntroSkip(b: boolean)
+		config.AutoIntroSkip = b == true
+	end
+
+	function QueueMod:SetAutoPickAugment(b: boolean)
+		config.AutoPickAugment = b == true
+	end
+
+	function QueueMod:SetAutoRevive(b: boolean)
+		config.AutoRevive = b == true
+	end
+
 	function QueueMod:GetConfig()
 		return config
+	end
+
+	function QueueMod:GetCurrentPlace(): string
+		local modes = GameBridge:GetSharedData("Modes")
+		if type(modes) == "table" and type(modes.CurrentPlace) == "function" then
+			local ok, place = pcall(modes.CurrentPlace)
+			if ok and type(place) == "string" and place ~= "" then
+				return place
+			end
+		end
+		return "Unknown"
+	end
+
+	function QueueMod:OpenModesUI(): (boolean, string)
+		local client = ReplicatedStorage:FindFirstChild("Client")
+		local features = client and client:FindFirstChild("Features")
+		local modesDir = features and features:FindFirstChild("Modes")
+		if modesDir then
+			for _, child in ipairs(modesDir:GetChildren()) do
+				if child:IsA("ModuleScript") then
+					local mod = GameBridge:SafeRequire(child)
+					if type(mod) == "table" then
+						for _, fnName in ipairs({ "Open", "Show", "Toggle", "OpenMenu" }) do
+							if type(mod[fnName]) == "function" then
+								local ok = pcall(function()
+									mod[fnName](mod)
+								end)
+								if ok then
+									return true, "Opened Modes Menu"
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		local okGui, guiName = GameBridge:EnablePlayerGuiFallback({ "Modes", "Gamemodes", "ModeSelect", "GameModes" })
+		if okGui then
+			return true, "Opened Modes UI (" .. tostring(guiName) .. ")"
+		end
+		return false, "Modes UI not initialized in this place"
+	end
+
+	function QueueMod:SwitchGameMode(destPlace: string): (boolean, string)
+		local curPlace = self:GetCurrentPlace()
+		if curPlace == destPlace then
+			return false, "Already in " .. destPlace
+		end
+
+		local modeId = MODE_ID_BY_DEST[destPlace] or destPlace
+		local modes = GameBridge:GetSharedData("Modes")
+		if type(modes) == "table" and type(modes.Order) == "table" then
+			for _, entry in ipairs(modes.Order) do
+				if type(entry) == "table" and entry.Destination == destPlace and type(entry.Id) == "string" then
+					modeId = entry.Id
+					break
+				end
+			end
+		end
+
+		-- Check Client.Features.Modes controller methods first
+		local client = ReplicatedStorage:FindFirstChild("Client")
+		local features = client and client:FindFirstChild("Features")
+		local modesDir = features and features:FindFirstChild("Modes")
+		if modesDir then
+			for _, child in ipairs(modesDir:GetChildren()) do
+				if child:IsA("ModuleScript") then
+					local mod = GameBridge:SafeRequire(child)
+					if type(mod) == "table" then
+						for _, fnName in ipairs({ "Switch", "Teleport", "Travel", "Join", "SelectMode" }) do
+							if type(mod[fnName]) == "function" then
+								local ok = pcall(function()
+									mod[fnName](mod, modeId, destPlace)
+								end)
+								if ok then
+									return true, "Requested mode switch -> " .. destPlace
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		-- Fire Gamemodes ClientBridge / Network if present
+		local gmNet = GameBridge:GetNetwork("Gamemodes")
+		if type(gmNet) == "table" then
+			for _, pktName in ipairs({ "Travel", "Switch", "Join", "Teleport", "Select" }) do
+				local pkt = gmNet[pktName]
+				if type(pkt) == "table" and type(pkt.send) == "function" then
+					local ok = pcall(function()
+						pkt.send({ id = modeId, destination = destPlace, mode = modeId })
+					end)
+					if ok then
+						return true, "Sent Gamemodes." .. pktName .. " -> " .. destPlace
+					end
+				end
+			end
+		end
+
+		local firedBridge = GameBridge:FireClientBridge("Gamemodes", {
+			Type = "Travel",
+			Id = modeId,
+			Mode = modeId,
+			Destination = destPlace,
+		})
+		if firedBridge then
+			return true, "Requested Gamemodes switch -> " .. destPlace
+		end
+
+		-- Fallback for PVELobby -> Main via Driver & PVEPortal
+		if destPlace == "Main" then
+			pendingModePortalDest = "Main"
+			pendingModePortalUntil = os.clock() + 8
+			if lastPortalPromptId ~= nil then
+				local pvePortal = GameBridge:GetNetwork("PVEPortal")
+				if type(pvePortal) == "table" and pvePortal.Respond and type(pvePortal.Respond.send) == "function" then
+					local okP = pcall(function()
+						pvePortal.Respond.send({
+							promptId = lastPortalPromptId,
+							accepted = true,
+						})
+					end)
+					if okP then
+						return true, "Responded to PVEPortal -> Main"
+					end
+				end
+			end
+			return self:RideDriverToMain()
+		end
+
+		return false, "Gamemodes bridge unavailable for " .. destPlace
+	end
+
+	function QueueMod:VoteIntroSkip(silent: boolean?): (boolean, string)
+		local pveRun = GameBridge:GetNetwork("PVERun")
+		if type(pveRun) ~= "table" or not pveRun.IntroSkipVote or type(pveRun.IntroSkipVote.send) ~= "function" then
+			return false, "PVERun IntroSkipVote unavailable"
+		end
+		lastIntroVoteAt = os.clock()
+		local ok, err = pcall(pveRun.IntroSkipVote.send)
+		if ok and not silent and notifyCb then
+			notifyCb("PVE Run", "Sent Intro Skip vote", Color3.fromRGB(52, 211, 153), 2)
+		end
+		return ok, ok and "Voted to skip intro" or tostring(err)
+	end
+
+	function QueueMod:RequestSelfRevive(silent: boolean?): (boolean, string)
+		local pveRun = GameBridge:GetNetwork("PVERun")
+		if type(pveRun) ~= "table" or not pveRun.RequestSelfRevive or type(pveRun.RequestSelfRevive.send) ~= "function" then
+			return false, "PVERun RequestSelfRevive unavailable"
+		end
+		lastSelfReviveAt = os.clock()
+		local ok, err = pcall(pveRun.RequestSelfRevive.send)
+		if ok and not silent and notifyCb then
+			notifyCb("PVE Run", "Requested Self Revive", Color3.fromRGB(52, 211, 153), 2)
+		end
+		return ok, ok and "Sent Self Revive request" or tostring(err)
+	end
+
+	function QueueMod:ReturnToPVELobby(): (boolean, string)
+		local pveRun = GameBridge:GetNetwork("PVERun")
+		if type(pveRun) ~= "table" then
+			return false, "PVERun network unavailable"
+		end
+		if currentRunDecision and pveRun.RunDecision and type(pveRun.RunDecision.send) == "function" then
+			pcall(function()
+				pveRun.RunDecision.send({ choice = "Hub" })
+			end)
+		end
+		if pveRun.RequestReturnHub and type(pveRun.RequestReturnHub.send) == "function" then
+			local ok, err = pcall(pveRun.RequestReturnHub.send)
+			return ok, ok and "Requested return to PVE Lobby" or tostring(err)
+		end
+		return false, "RequestReturnHub packet unavailable"
 	end
 
 	function QueueMod:GetNearestOpenPad(allowAnyFallback: boolean?): (Model?, BasePart?)
@@ -4042,11 +4649,14 @@ local LobbyQueue = (function()
 			return false, "Queue state is " .. tostring(sess.state)
 		end
 		local qd = GameBridge:GetSharedData("PVE/QueueDefinitions")
-		if qd and type(qd.IsEventPlayable) == "function" and not qd.IsEventPlayable(config.EventId) then
-			return false, config.EventId .. " is not currently playable"
+		if type(qd) == "table" and type(qd.IsEventPlayable) == "function" then
+			local okP, playable = pcall(qd.IsEventPlayable, config.EventId)
+			if okP and not playable then
+				return false, config.EventId .. " is not currently playable"
+			end
 		end
 		local pveQueue = GameBridge:GetNetwork("PVEQueue")
-		if not pveQueue or not pveQueue.ConfirmConfiguration then
+		if type(pveQueue) ~= "table" or not pveQueue.ConfirmConfiguration then
 			return false, "PVEQueue network module unavailable"
 		end
 		local key = tostring(sess.sessionId) .. ":" .. tostring(sess.revision)
@@ -4076,7 +4686,7 @@ local LobbyQueue = (function()
 			return false, "No active queue session"
 		end
 		local pveQueue = GameBridge:GetNetwork("PVEQueue")
-		if not pveQueue or not pveQueue.CancelChoosing then
+		if type(pveQueue) ~= "table" or not pveQueue.CancelChoosing then
 			return false, "PVEQueue unavailable"
 		end
 		local ok = pcall(function()
@@ -4094,7 +4704,7 @@ local LobbyQueue = (function()
 			return false, "Not in a queue session"
 		end
 		local pveQueue = GameBridge:GetNetwork("PVEQueue")
-		if not pveQueue or not pveQueue.Leave then
+		if type(pveQueue) ~= "table" or not pveQueue.Leave then
 			return false, "PVEQueue unavailable"
 		end
 		local ok = pcall(function()
@@ -4137,14 +4747,26 @@ local LobbyQueue = (function()
 			end
 		end
 		local sessText = "Idle (Not in Queue)"
-		if sess then
+		if type(sess) == "table" then
 			local rosterN = type(sess.rosterUserIds) == "table" and #sess.rosterUserIds or 0
 			sessText = string.format("%s | State: %s | Roster: %d", tostring(sess.padId or "?"), tostring(sess.state or "?"), rosterN)
+		elseif type(currentRunSnap) == "table" then
+			sessText = string.format(
+				"Run: %s | Wave %d/%d (%s)",
+				tostring(currentRunSnap.lifecycle or "?"),
+				tonumber(currentRunSnap.waveIndex) or 0,
+				tonumber(currentRunSnap.waveTotal) or 0,
+				tostring(currentRunSnap.difficultyId or "?")
+			)
 		end
+		local placeStr = self:GetCurrentPlace()
+		local errSuffix = (lastQueueError ~= "") and (" | Err: " .. lastQueueError) or ""
 		return string.format(
-			"Queue: %s | Open Pads: %d\nTarget: %s • %s • %dP%s%s%s\nAuto Join: %s | Auto Confirm: %s | Auto Portal: %s",
+			"Place: %s | Queue: %s | Open Pads: %d%s\nTarget: %s • %s • %dP%s%s%s\nAuto Join: %s | Confirm: %s | Portal: %s | Run Helpers: %s/%s/%s",
+			placeStr,
 			sessText,
 			openCount,
+			errSuffix,
 			config.EventId,
 			config.DifficultyId,
 			config.PartySize,
@@ -4153,7 +4775,10 @@ local LobbyQueue = (function()
 			sanitizeHardcore() and " • HARDCORE" or "",
 			config.AutoJoinPad and "ON" or "OFF",
 			config.AutoConfirm and "ON" or "OFF",
-			config.AutoAcceptPortal and "ON" or "OFF"
+			config.AutoAcceptPortal and "ON" or "OFF",
+			config.AutoIntroSkip and "Skip" or "-",
+			config.AutoPickAugment and "Aug" or "-",
+			config.AutoRevive and "Rev" or "-"
 		)
 	end
 
@@ -4165,6 +4790,7 @@ local LobbyQueue = (function()
 			if not running then
 				break
 			end
+			bindListeners()
 			local sess = getLiveSession()
 			if config.AutoJoinPad then
 				if not sess or not isInRoster(sess) then
@@ -4204,13 +4830,15 @@ local ProgressionLoot = (function()
 	local ProgMod = {}
 	local notifyCb: ((string, string, Color3?, number?) -> ())? = nil
 	local running = true
-	local listenersBound = false
+	local progListenersBound = false
 	local popupBridgeConn: any = nil
 
 	local cachedProfile: any = nil
 	local cachedLootSlots: { [number]: any } = {}
 	local cachedAvailLoot: any = nil
 	local selectedStat = "ALL"
+	local targetPointAgent = "AUTO"
+	local cratePriority = "HIGHEST"
 	local autoUpgradeEnabled = false
 	local autoCratesEnabled = false
 	local autoPickPointEnabled = true
@@ -4219,14 +4847,24 @@ local ProgressionLoot = (function()
 	local lastCrateActionAt = 0
 	local lastAutoPickAt = 0
 	local lastAugmentClaimAt = 0
+	local lastErrorToastAt = 0
 	local openBusyUntil = 0
 	local openInFlightAt: { [number]: number } = {}
 	local pickInFlightAt: { [number]: number } = {}
 	local manualOpenSeqRunning = false
 
+	local CRATE_TIER_ORDER = {
+		SpecialCrate = 6,
+		BoomCrate = 5,
+		RiftCrate = 4,
+		FreshLoot = 3,
+		ScrapCrate = 2,
+		TutorialCrate = 1,
+	}
+
 	local function getStatOrder(): { string }
 		local pveData = GameBridge:GetSharedData("PVE/ProgressionPVE")
-		if pveData and type(pveData.UpgradeOrder) == "table" then
+		if type(pveData) == "table" and type(pveData.UpgradeOrder) == "table" then
 			return pveData.UpgradeOrder
 		end
 		return {
@@ -4244,7 +4882,7 @@ local ProgressionLoot = (function()
 
 	local function getCurrentProfile(): any
 		local pveCtrl = GameBridge:GetController("PVE/PVEProgressionController", false)
-		if pveCtrl and pveCtrl.Store then
+		if type(pveCtrl) == "table" and type(pveCtrl.Store) == "table" and type(pveCtrl.Store.GetState) == "function" then
 			local ok, st = pcall(function()
 				return pveCtrl.Store:GetState()
 			end)
@@ -4257,7 +4895,7 @@ local ProgressionLoot = (function()
 
 	local function getPvECoins(): number
 		local prof = getCurrentProfile()
-		if prof and type(prof.pveCoins) == "number" then
+		if type(prof) == "table" and type(prof.pveCoins) == "number" then
 			return prof.pveCoins
 		end
 		local pdCoins = GameBridge:GetDataKey("PvE/PvECoins")
@@ -4271,7 +4909,7 @@ local ProgressionLoot = (function()
 
 	local function firePopup(payload: any): boolean
 		local progCtrl = GameBridge:GetController("Progression/ProgressionController", false)
-		if progCtrl and progCtrl.Bridge and type(progCtrl.Bridge.Fire) == "function" then
+		if type(progCtrl) == "table" and type(progCtrl.Bridge) == "table" and type(progCtrl.Bridge.Fire) == "function" then
 			local ok = pcall(function()
 				progCtrl.Bridge:Fire(payload)
 			end)
@@ -4288,7 +4926,7 @@ local ProgressionLoot = (function()
 		end
 		pcall(function()
 			local progCtrl = GameBridge:GetController("Progression/ProgressionController", false)
-			local bridge = (progCtrl and progCtrl.Bridge) or GameBridge:GetClientBridge("Popup")
+			local bridge = (type(progCtrl) == "table" and progCtrl.Bridge) or GameBridge:GetClientBridge("Popup")
 			if bridge and type(bridge.Connect) == "function" then
 				popupBridgeConn = bridge:Connect(function(pkt)
 					if not running or type(pkt) ~= "table" then
@@ -4311,6 +4949,14 @@ local ProgressionLoot = (function()
 							pickInFlightAt[pkt.PickedSlot] = nil
 							openInFlightAt[pkt.PickedSlot] = nil
 						end
+						if pkt.ItemUse ~= nil and notifyCb then
+							if type(pkt.UsedItem) == "table" then
+								local nSlots = type(pkt.UsedItem.Slots) == "table" and #pkt.UsedItem.Slots or 0
+								notifyCb("Cursed Hourglass", string.format("Shortened timers on %d crate(s)", nSlots), Color3.fromRGB(52, 211, 153), 2.5)
+							elseif type(pkt.Reason) == "string" and pkt.Reason ~= "" then
+								notifyCb("Cursed Hourglass", pkt.Reason, Color3.fromRGB(251, 191, 36), 2.5)
+							end
+						end
 						if pkt.Success and pkt.OpenedSlot ~= nil and type(pkt.Reward) == "table" then
 							local bonus = pkt.Reward.Bonus
 							if type(bonus) == "table" and bonus.Pick == true and autoPickPointEnabled then
@@ -4329,23 +4975,37 @@ local ProgressionLoot = (function()
 	end
 
 	local function bindListeners()
-		if listenersBound then
-			return
-		end
-		listenersBound = true
-		pcall(function()
+		if not progListenersBound then
 			local net = GameBridge:GetNetwork("PVEProgression")
-			if net and net.ProfileSnapshot and net.ProfileSnapshot.listen then
-				net.ProfileSnapshot.listen(function(snap)
-					if running and type(snap) == "table" then
-						cachedProfile = snap
+			if type(net) == "table" then
+				progListenersBound = true
+				pcall(function()
+					if net.ProfileSnapshot and type(net.ProfileSnapshot.listen) == "function" then
+						net.ProfileSnapshot.listen(function(snap)
+							if running and type(snap) == "table" then
+								cachedProfile = snap
+							end
+						end)
+					end
+					if net.Error and type(net.Error.listen) == "function" then
+						net.Error.listen(function(errPkt)
+							if not running or type(errPkt) ~= "table" then
+								return
+							end
+							local now = os.clock()
+							if notifyCb and (now - lastErrorToastAt >= 1.5) then
+								lastErrorToastAt = now
+								local statNote = errPkt.stat and (" (" .. tostring(errPkt.stat) .. ")") or ""
+								notifyCb("PVE Upgrade", tostring(errPkt.code or "Error") .. statNote, Color3.fromRGB(248, 113, 113), 3)
+							end
+						end)
+					end
+					if net.RequestProfile and type(net.RequestProfile.send) == "function" then
+						pcall(net.RequestProfile.send)
 					end
 				end)
 			end
-			if net and net.RequestProfile and net.RequestProfile.send then
-				pcall(net.RequestProfile.send)
-			end
-		end)
+		end
 		ensurePopupListener()
 	end
 
@@ -4354,11 +5014,27 @@ local ProgressionLoot = (function()
 	end
 
 	function ProgMod:SetSelectedStat(statKey: string)
-		selectedStat = statKey or "ALL"
+		selectedStat = (type(statKey) == "string" and statKey ~= "") and statKey or "ALL"
 	end
 
 	function ProgMod:GetSelectedStat(): string
 		return selectedStat
+	end
+
+	function ProgMod:SetPointTargetAgent(agentOrAuto: string)
+		targetPointAgent = (type(agentOrAuto) == "string" and agentOrAuto ~= "") and agentOrAuto or "AUTO"
+	end
+
+	function ProgMod:GetPointTargetAgent(): string
+		return targetPointAgent
+	end
+
+	function ProgMod:SetCratePriority(prio: string)
+		cratePriority = (type(prio) == "string" and prio ~= "") and prio or "HIGHEST"
+	end
+
+	function ProgMod:GetCratePriority(): string
+		return cratePriority
 	end
 
 	function ProgMod:SetAutoUpgrade(enabled: boolean)
@@ -4377,17 +5053,86 @@ local ProgressionLoot = (function()
 		autoAugmentClaimEnabled = enabled == true
 	end
 
+	function ProgMod:GetPointAgentOptions(): ({ string }, { [string]: string }, { [string]: string })
+		local labels = { "Equipped Character (Auto)" }
+		local labelToId: { [string]: string } = { ["Equipped Character (Auto)"] = "AUTO" }
+		local idToLabel: { [string]: string } = { AUTO = "Equipped Character (Auto)" }
+		local progAgents = GameBridge:GetSharedData("Progression/ProgressionAgents")
+		if type(progAgents) == "table" and type(progAgents.List) == "function" then
+			local okL, list = pcall(progAgents.List)
+			if okL and type(list) == "table" then
+				for _, item in ipairs(list) do
+					local name: string? = nil
+					local disp: string? = nil
+					if type(item) == "table" and type(item.Name) == "string" then
+						name = item.Name
+						disp = type(item.DisplayName) == "string" and item.DisplayName or item.Name
+					elseif type(item) == "string" then
+						name = item
+						disp = item
+					end
+					if name and name ~= "" and not idToLabel[name] then
+						local lbl = string.format("%s [%s]", tostring(disp or name), name)
+						table.insert(labels, lbl)
+						labelToId[lbl] = name
+						idToLabel[name] = lbl
+					end
+				end
+			end
+		end
+		if #labels == 1 then
+			for _, pair in ipairs({
+				{ Id = "Gojo", Label = "The Honored One [Gojo]" },
+				{ Id = "Sukuna", Label = "The King of Curses [Sukuna]" },
+				{ Id = "Megumi", Label = "Shadow Prodigy [Megumi]" },
+			}) do
+				table.insert(labels, pair.Label)
+				labelToId[pair.Label] = pair.Id
+				idToLabel[pair.Id] = pair.Label
+			end
+		end
+		return labels, labelToId, idToLabel
+	end
+
+	function ProgMod:GetCrateTypeOptions(): ({ string }, { [string]: string }, { [string]: string })
+		local labels = { "Highest Tier First (Auto)", "Lowest Tier First" }
+		local labelToId: { [string]: string } = {
+			["Highest Tier First (Auto)"] = "HIGHEST",
+			["Lowest Tier First"] = "LOWEST",
+		}
+		local idToLabel: { [string]: string } = {
+			HIGHEST = "Highest Tier First (Auto)",
+			LOWEST = "Lowest Tier First",
+		}
+		local lootData = GameBridge:GetSharedData("Progression/LootData")
+		local orderedIds = { "SpecialCrate", "BoomCrate", "RiftCrate", "FreshLoot", "ScrapCrate", "TutorialCrate" }
+		for _, id in ipairs(orderedIds) do
+			local info = type(lootData) == "table" and lootData[id]
+			local disp = (type(info) == "table" and type(info.DisplayName) == "string") and info.DisplayName or id
+			local lbl = string.format("%s [%s]", disp, id)
+			table.insert(labels, lbl)
+			labelToId[lbl] = id
+			idToLabel[id] = lbl
+		end
+		return labels, labelToId, idToLabel
+	end
+
 	function ProgMod:GetCurrentPointAgent(): (string?, boolean)
+		if type(targetPointAgent) == "string" and targetPointAgent ~= "" and targetPointAgent ~= "AUTO" then
+			return targetPointAgent, false
+		end
+
 		local lp = Players.LocalPlayer
 		local ac = GameBridge:GetController("Agent/AgentController", false)
+		local acAgent = (type(ac) == "table" and type(ac.CurrentAgent) == "string") and ac.CurrentAgent or nil
 		local rawAgent = GameBridge:GetDataKey("Agent")
-			or (ac and ac.CurrentAgent)
+			or acAgent
 			or (lp and lp:GetAttribute("Agent"))
 			or (lp and lp.Character and lp.Character:GetAttribute("Agent"))
 
 		local progAgents = GameBridge:GetSharedData("Progression/ProgressionAgents")
 		local validList: any = nil
-		if progAgents and type(progAgents.List) == "function" then
+		if type(progAgents) == "table" and type(progAgents.List) == "function" then
 			local okL, resL = pcall(progAgents.List)
 			if okL and type(resL) == "table" and #resL > 0 then
 				validList = resL
@@ -4395,51 +5140,66 @@ local ProgressionLoot = (function()
 		end
 
 		if type(rawAgent) == "string" and rawAgent ~= "" then
-			if not validList or (progAgents and type(progAgents.IsValid) == "function" and progAgents.IsValid(rawAgent)) then
-				return rawAgent, false
-			end
-			for _, item in ipairs(validList) do
-				if item and item.Name == rawAgent then
+			if type(progAgents) == "table" and type(progAgents.IsValid) == "function" then
+				local okV, isValid = pcall(progAgents.IsValid, rawAgent)
+				if okV and isValid == true then
 					return rawAgent, false
 				end
+			elseif not validList then
+				return rawAgent, false
 			end
-			if validList[1] and type(validList[1].Name) == "string" then
-				return validList[1].Name, true
+			if type(validList) == "table" then
+				for _, item in ipairs(validList) do
+					local name = (type(item) == "table" and item.Name) or (type(item) == "string" and item)
+					if name == rawAgent then
+						return rawAgent, false
+					end
+				end
 			end
 		end
 
-		if validList and validList[1] and type(validList[1].Name) == "string" then
-			return validList[1].Name, true
+		if type(validList) == "table" then
+			local first = validList[1]
+			local firstName = (type(first) == "table" and type(first.Name) == "string" and first.Name)
+				or (type(first) == "string" and first)
+			if firstName and firstName ~= "" then
+				return firstName, true
+			end
 		end
 		return "Gojo", true
 	end
 
-	function ProgMod:GetStatOptions(): ({ string }, { [string]: string })
+	function ProgMod:GetStatOptions(): ({ string }, { [string]: string }, { [string]: string })
 		local pveData = GameBridge:GetSharedData("PVE/ProgressionPVE")
 		local labels = { "ALL (Cheapest First)" }
 		local map: { [string]: string } = { ["ALL (Cheapest First)"] = "ALL" }
+		local idToLabel: { [string]: string } = { ALL = "ALL (Cheapest First)" }
+		local upgradesTbl = (type(pveData) == "table" and type(pveData.Upgrades) == "table") and pveData.Upgrades or nil
 		for _, statKey in ipairs(getStatOrder()) do
-			local upg = pveData and pveData.Upgrades and pveData.Upgrades[statKey]
-			local disp = (upg and upg.DisplayName) or statKey
-			local lbl = string.format("%s [%s]", disp, statKey)
-			table.insert(labels, lbl)
-			map[lbl] = statKey
+			if type(statKey) == "string" and statKey ~= "" then
+				local upg = upgradesTbl and upgradesTbl[statKey]
+				local disp = (type(upg) == "table" and type(upg.DisplayName) == "string") and upg.DisplayName or statKey
+				local lbl = string.format("%s [%s]", disp, statKey)
+				table.insert(labels, lbl)
+				map[lbl] = statKey
+				idToLabel[statKey] = lbl
+			end
 		end
-		return labels, map
+		return labels, map, idToLabel
 	end
 
 	function ProgMod:PickCheapestStat(profile: any?): (string?, number?)
 		local pveData = GameBridge:GetSharedData("PVE/ProgressionPVE")
-		if not pveData then
+		if type(pveData) ~= "table" or type(pveData.GetUpgradeCost) ~= "function" then
 			return nil, nil
 		end
-		local alloc = (profile and profile.statAllocations) or {}
+		local alloc = (type(profile) == "table" and type(profile.statAllocations) == "table") and profile.statAllocations or {}
 		local bestStat: string? = nil
 		local bestCost = math.huge
 		for _, statKey in ipairs(getStatOrder()) do
-			local lvl = alloc[statKey] or 0
-			local cost = pveData.GetUpgradeCost(statKey, lvl)
-			if type(cost) == "number" and cost < bestCost then
+			local lvl = tonumber(alloc[statKey]) or 0
+			local okC, cost = pcall(pveData.GetUpgradeCost, statKey, lvl)
+			if okC and type(cost) == "number" and cost < bestCost then
 				bestCost = cost
 				bestStat = statKey
 			end
@@ -4452,7 +5212,7 @@ local ProgressionLoot = (function()
 
 	function ProgMod:BuyUpgrade(statOverride: string?): (boolean, string)
 		local net = GameBridge:GetNetwork("PVEProgression")
-		if not net or not net.BuyUpgrade then
+		if type(net) ~= "table" or not net.BuyUpgrade or type(net.BuyUpgrade.send) ~= "function" then
 			return false, "PVEProgression network unavailable"
 		end
 		local prof = getCurrentProfile()
@@ -4467,17 +5227,20 @@ local ProgressionLoot = (function()
 			end
 			targetStat = picked
 			cost = pickedCost
-		elseif pveData and prof and prof.statAllocations then
-			local lvl = prof.statAllocations[targetStat] or 0
-			cost = pveData.GetUpgradeCost(targetStat, lvl)
-			if not cost then
-				return false, targetStat .. " is already maxed"
+		elseif type(pveData) == "table" and type(pveData.GetUpgradeCost) == "function" and type(prof) == "table" and type(prof.statAllocations) == "table" then
+			local lvl = tonumber(prof.statAllocations[targetStat]) or 0
+			local okC, c = pcall(pveData.GetUpgradeCost, targetStat, lvl)
+			if okC then
+				cost = c
+				if not cost then
+					return false, tostring(targetStat) .. " is already maxed"
+				end
 			end
 		end
 
 		local coins = getPvECoins()
-		if prof and cost and coins < cost then
-			return false, string.format("Need %d PvE Coins (have %d) for %s", cost, math.floor(coins), targetStat)
+		if prof and type(cost) == "number" and coins < cost then
+			return false, string.format("Need %d PvE Coins (have %d) for %s", cost, math.floor(coins), tostring(targetStat))
 		end
 
 		local ok, err = pcall(function()
@@ -4491,14 +5254,14 @@ local ProgressionLoot = (function()
 
 	function ProgMod:RefreshProfile()
 		local net = GameBridge:GetNetwork("PVEProgression")
-		if net and net.RequestProfile and net.RequestProfile.send then
+		if type(net) == "table" and net.RequestProfile and type(net.RequestProfile.send) == "function" then
 			pcall(net.RequestProfile.send)
 		end
 	end
 
 	function ProgMod:OpenUpgradeVendorUI(): (boolean, string)
 		local pveCtrl = GameBridge:GetController("PVE/PVEProgressionController", false)
-		if pveCtrl and type(pveCtrl.Open) == "function" then
+		if type(pveCtrl) == "table" and type(pveCtrl.Open) == "function" and pveCtrl.Interface ~= nil and pveCtrl.Store ~= nil then
 			local ok = pcall(function()
 				pveCtrl:Open()
 			end)
@@ -4506,28 +5269,51 @@ local ProgressionLoot = (function()
 				return true, "Opened Upgrade Vendor UI"
 			end
 		end
-		local s = GameBridge:GetScriptables()
-		local prompt = s and s:FindFirstChild("UpgradeVendorPrompt", true)
-		if prompt and prompt:IsA("ProximityPrompt") then
-			return GameBridge:TriggerPrompt(prompt)
+		local prompt = GameBridge:FindScriptablePrompt({ "UpgradeVendorPrompt" })
+		if prompt then
+			local okP, msgP = GameBridge:TriggerPrompt(prompt)
+			if okP then
+				return true, msgP
+			end
+		end
+		local okGui, guiName = GameBridge:EnablePlayerGuiFallback({ "PVEProgression", "UpgradeVendor" })
+		if okGui then
+			self:RefreshProfile()
+			return true, "Opened Vendor UI (" .. tostring(guiName) .. ")"
 		end
 		return false, "UpgradeVendor unavailable"
 	end
 
 	function ProgMod:OpenLootChestUI(): (boolean, string)
 		local progCtrl = GameBridge:GetController("Progression/ProgressionController", false)
-		if progCtrl and type(progCtrl.OpenLoot) == "function" then
-			local ok = pcall(function()
-				progCtrl:OpenLoot()
-			end)
-			if ok then
-				return true, "Opened Loot Chest UI"
+		if type(progCtrl) == "table" then
+			if type(progCtrl.OpenLoot) == "function" then
+				local ok = pcall(function()
+					progCtrl:OpenLoot()
+				end)
+				if ok then
+					return true, "Opened Loot Chest UI"
+				end
+			end
+			if type(progCtrl.LootInterface) == "table" and type(progCtrl.LootInterface.Show) == "function" then
+				local okShow = pcall(function()
+					progCtrl.LootInterface:Show()
+				end)
+				if okShow then
+					return true, "Opened Loot Chest UI"
+				end
 			end
 		end
-		local s = GameBridge:GetScriptables()
-		local prompt = s and s:FindFirstChild("LootChestPrompt", true)
-		if prompt and prompt:IsA("ProximityPrompt") then
-			return GameBridge:TriggerPrompt(prompt)
+		local prompt = GameBridge:FindScriptablePrompt({ "LootChestPrompt" })
+		if prompt then
+			local okP, msgP = GameBridge:TriggerPrompt(prompt)
+			if okP then
+				return true, msgP
+			end
+		end
+		local okGui, guiName = GameBridge:EnablePlayerGuiFallback({ "Loot", "LootChest" })
+		if okGui then
+			return true, "Opened Loot UI (" .. tostring(guiName) .. ")"
 		end
 		return false, "LootChest unavailable"
 	end
@@ -4535,7 +5321,7 @@ local ProgressionLoot = (function()
 	local function getLootSnapshot()
 		local progCtrl = GameBridge:GetController("Progression/ProgressionController", false)
 		local storeState: any = nil
-		if progCtrl and progCtrl.LootStore then
+		if type(progCtrl) == "table" and type(progCtrl.LootStore) == "table" and type(progCtrl.LootStore.GetState) == "function" then
 			local okSt, st = pcall(function()
 				return progCtrl.LootStore:GetState()
 			end)
@@ -4548,7 +5334,7 @@ local ProgressionLoot = (function()
 		local lootSlotsMod = GameBridge:GetSharedData("Progression/LootSlots")
 		local bonusSlots = GameBridge:GetDataKey("BonusLootSlots") or 0
 		local unlockedVal: number? = nil
-		if lootSlotsMod and type(lootSlotsMod.Unlocked) == "function" then
+		if type(lootSlotsMod) == "table" and type(lootSlotsMod.Unlocked) == "function" then
 			local okU, resU = pcall(lootSlotsMod.Unlocked, bonusSlots)
 			if okU and type(resU) == "number" then
 				unlockedVal = resU
@@ -4564,18 +5350,24 @@ local ProgressionLoot = (function()
 		local emptySlots: { number } = {}
 		local readyOpenSlots: { number } = {}
 		local pendingPickSlots: { number } = {}
+		local countingCount = 0
 		local nowServer = math.floor(Workspace:GetServerTimeNow())
 
 		for i = 1, unlocked do
 			local slotData: any = nil
 			if pdSlots then
-				slotData = pdSlots["Slot" .. tostring(i)] or pdSlots[i]
+				local rawPd = pdSlots["Slot" .. tostring(i)] or pdSlots[i]
+				if type(rawPd) == "table" then
+					slotData = table.clone(rawPd)
+				end
 			end
 			if not slotData and storeSlots then
-				slotData = storeSlots[i] or storeSlots["Slot" .. tostring(i)]
-			elseif pdSlots and storeSlots and type(storeSlots[i]) == "table" then
-				-- Merge runtime PointsPending flag if LootStore refreshed before PlayerData
-				if storeSlots[i].PointsPending == true and type(slotData) == "table" and slotData.PointsPending == nil then
+				local rawSt = storeSlots[i] or storeSlots["Slot" .. tostring(i)]
+				if type(rawSt) == "table" then
+					slotData = table.clone(rawSt)
+				end
+			elseif slotData and storeSlots and type(storeSlots[i]) == "table" then
+				if storeSlots[i].PointsPending == true and slotData.PointsPending == nil then
 					slotData.PointsPending = true
 				end
 			end
@@ -4583,7 +5375,7 @@ local ProgressionLoot = (function()
 				slotData = cachedLootSlots[i]
 			end
 
-			if type(slotData) ~= "table" or type(slotData.Id) ~= "string" then
+			if type(slotData) ~= "table" or type(slotData.Id) ~= "string" or slotData.Id == "" then
 				table.insert(emptySlots, i)
 			elseif slotData.PointsPending == true then
 				table.insert(pendingPickSlots, i)
@@ -4591,6 +5383,8 @@ local ProgressionLoot = (function()
 				local readyAt = tonumber(slotData.ReadyAt) or 0
 				if slotData.Ready == true or readyAt <= nowServer then
 					table.insert(readyOpenSlots, i)
+				else
+					countingCount += 1
 				end
 			end
 		end
@@ -4615,19 +5409,52 @@ local ProgressionLoot = (function()
 			end
 		end
 
-		return readyOpenSlots, pendingPickSlots, unlocked, emptySlots, availList, storeState
+		return readyOpenSlots, pendingPickSlots, unlocked, emptySlots, availList, storeState, countingCount
 	end
 
-	function ProgMod:GetLootSummary(): (number, number, { number }, { { Id: string, Count: number } }, number)
-		local readyOpenSlots, pendingPickSlots, unlocked, emptySlots, availList = getLootSnapshot()
-		return #readyOpenSlots, unlocked, emptySlots, availList, #pendingPickSlots
+	function ProgMod:GetHourglassCount(): number
+		local lootItemsMod = GameBridge:GetSharedData("Progression/LootItems")
+		local path = (type(lootItemsMod) == "table" and type(lootItemsMod.Path) == "string") and lootItemsMod.Path or "LootItems"
+		local rawItems = GameBridge:GetDataKey(path)
+		if type(lootItemsMod) == "table" and type(lootItemsMod.Count) == "function" then
+			local okC, cnt = pcall(lootItemsMod.Count, rawItems, "CursedHourglass")
+			if okC and type(cnt) == "number" then
+				return cnt
+			end
+		end
+		if type(rawItems) == "table" and type(rawItems.CursedHourglass) == "number" then
+			return math.max(0, math.floor(rawItems.CursedHourglass))
+		end
+		return 0
+	end
+
+	function ProgMod:UseCursedHourglass(): (boolean, string)
+		ensurePopupListener()
+		local count = self:GetHourglassCount()
+		if count <= 0 then
+			return false, "No Cursed Hourglass in inventory"
+		end
+		local _, _, _, _, _, _, countingCount = getLootSnapshot()
+		if countingCount <= 0 then
+			return false, "No crates currently counting down"
+		end
+		local ok = firePopup({
+			Type = "LootItemUse",
+			Item = "CursedHourglass",
+		})
+		return ok, ok and "Used Cursed Hourglass (-30m on active slots)" or "Popup bridge unavailable"
+	end
+
+	function ProgMod:GetLootSummary(): (number, number, { number }, { { Id: string, Count: number } }, number, number)
+		local readyOpenSlots, pendingPickSlots, unlocked, emptySlots, availList, _, countingCount = getLootSnapshot()
+		return #readyOpenSlots, unlocked, emptySlots, availList, #pendingPickSlots, countingCount
 	end
 
 	function ProgMod:ClaimPendingPoints(slotOnly: number?, silent: boolean?): (boolean, string)
 		ensurePopupListener()
 		local targetAgent, isFallback = self:GetCurrentPointAgent()
 		if not targetAgent or targetAgent == "" then
-			return false, "Could not resolve current Character"
+			return false, "Could not resolve target Character"
 		end
 
 		local _, pendingPickSlots, _, _, _, storeState = getLootSnapshot()
@@ -4749,7 +5576,6 @@ local ProgressionLoot = (function()
 			return false, "No non-pending ready crates to open"
 		end
 
-		-- Fire first ready slot immediately, then continue remaining slots sequentially so server/OpenQueue never collides
 		manualOpenSeqRunning = true
 		local slotsToOpen = table.clone(readyOpenSlots)
 		local firstSlot = table.remove(slotsToOpen, 1)
@@ -4770,7 +5596,6 @@ local ProgressionLoot = (function()
 					if not running then
 						break
 					end
-					-- Wait briefly for previous LootProgressionResult (and pick pending point if triggered)
 					local deadline = os.clock() + 1.6
 					while running and os.clock() < openBusyUntil and os.clock() < deadline do
 						task.wait(0.1)
@@ -4806,6 +5631,43 @@ local ProgressionLoot = (function()
 		return false, "Failed to send LootBoxOpen (bridge unavailable)"
 	end
 
+	local function pickCrateByPriority(availList: { { Id: string, Count: number } }): string?
+		if #availList == 0 then
+			return nil
+		end
+		if cratePriority ~= "HIGHEST" and cratePriority ~= "LOWEST" then
+			for _, item in ipairs(availList) do
+				if item.Id == cratePriority then
+					return item.Id
+				end
+			end
+			return nil
+		end
+		local lootData = GameBridge:GetSharedData("Progression/LootData")
+		local function crateScore(crateId: string): number
+			if CRATE_TIER_ORDER[crateId] then
+				return CRATE_TIER_ORDER[crateId] * 100000
+			end
+			local info = type(lootData) == "table" and lootData[crateId]
+			if type(info) == "table" and type(info.OpenSeconds) == "number" then
+				return info.OpenSeconds
+			end
+			return 0
+		end
+		local sorted = table.clone(availList)
+		table.sort(sorted, function(a, b)
+			local sa, sb = crateScore(a.Id), crateScore(b.Id)
+			if sa == sb then
+				return a.Id < b.Id
+			end
+			if cratePriority == "LOWEST" then
+				return sa < sb
+			end
+			return sa > sb
+		end)
+		return sorted[1].Id
+	end
+
 	function ProgMod:InsertAvailableCrate(): (boolean, string)
 		ensurePopupListener()
 		local _, _, _, emptySlots, availList = getLootSnapshot()
@@ -4815,8 +5677,11 @@ local ProgressionLoot = (function()
 		if #availList == 0 then
 			return false, "No available crates to insert"
 		end
+		local crateId = pickCrateByPriority(availList)
+		if not crateId then
+			return false, string.format("No %s crates in bag", tostring(cratePriority))
+		end
 		local slotIdx = emptySlots[1]
-		local crateId = availList[1].Id
 		local ok = firePopup({
 			Type = "LootBoxInsert",
 			Slot = slotIdx,
@@ -4827,16 +5692,22 @@ local ProgressionLoot = (function()
 
 	function ProgMod:OpenAugmentIndexUI(): (boolean, string)
 		local menu = GameBridge:GetController("PVE/AugmentIndex/Menu", false)
-		if menu and type(menu.Open) == "function" then
+		if type(menu) == "table" and type(menu.Open) == "function" then
 			local ok = pcall(menu.Open)
 			if ok then
 				return true, "Opened Augment Index"
 			end
 		end
-		local s = GameBridge:GetScriptables()
-		local prompt = s and s:FindFirstChild("AugmentIndexPrompt", true)
-		if prompt and prompt:IsA("ProximityPrompt") then
-			return GameBridge:TriggerPrompt(prompt)
+		local prompt = GameBridge:FindScriptablePrompt({ "AugmentIndexPrompt" })
+		if prompt then
+			local okP, msgP = GameBridge:TriggerPrompt(prompt)
+			if okP then
+				return true, msgP
+			end
+		end
+		local okGui, guiName = GameBridge:EnablePlayerGuiFallback({ "AugmentIndex" })
+		if okGui then
+			return true, "Opened Augment Index (" .. tostring(guiName) .. ")"
 		end
 		return false, "AugmentIndex unavailable"
 	end
@@ -4844,20 +5715,20 @@ local ProgressionLoot = (function()
 	function ProgMod:ClaimAllAugmentGems(): (boolean, string)
 		local augData = GameBridge:GetSharedData("PVE/AugmentIndex")
 		local idx = GameBridge:GetDataKey("PvE/AugmentIndex")
-		if not augData or type(idx) ~= "table" then
+		if type(augData) ~= "table" or type(augData.Claimable) ~= "function" or type(idx) ~= "table" then
 			return false, "Augment Index data not loaded"
 		end
-		local list, gems = augData.Claimable(idx)
-		if not list or #list == 0 then
+		local okC, list, gems = pcall(augData.Claimable, idx)
+		if not okC or type(list) ~= "table" or #list == 0 then
 			return false, "No claimable Augment Index gems"
 		end
 		local ok = GameBridge:FireClientBridge("AugmentIndex", { ClaimAll = true })
-		return ok, ok and string.format("Claimed %d augment(s) (+%d Gems)", #list, gems or 0) or "Bridge unavailable"
+		return ok, ok and string.format("Claimed %d augment(s) (+%d Gems)", #list, tonumber(gems) or 0) or "Bridge unavailable"
 	end
 
 	function ProgMod:GetStatusText(): string
 		local prof = getCurrentProfile()
-		local readyCount, unlocked, emptySlots, availList, pendingCount = self:GetLootSummary()
+		local readyCount, unlocked, emptySlots, availList, pendingCount, countingCount = self:GetLootSummary()
 		local availCount = 0
 		for _, item in ipairs(availList) do
 			availCount += item.Count
@@ -4865,28 +5736,37 @@ local ProgressionLoot = (function()
 		local claimableAugs, claimableGems = 0, 0
 		local augData = GameBridge:GetSharedData("PVE/AugmentIndex")
 		local idx = GameBridge:GetDataKey("PvE/AugmentIndex")
-		if augData and type(idx) == "table" then
-			local list, g = augData.Claimable(idx)
-			claimableAugs = list and #list or 0
-			claimableGems = g or 0
+		if type(augData) == "table" and type(augData.Claimable) == "function" and type(idx) == "table" then
+			local okC, list, g = pcall(augData.Claimable, idx)
+			if okC then
+				claimableAugs = type(list) == "table" and #list or 0
+				claimableGems = tonumber(g) or 0
+			end
 		end
 		local totalLvls = 0
 		local pveData = GameBridge:GetSharedData("PVE/ProgressionPVE")
-		if pveData and prof and prof.statAllocations then
-			totalLvls = pveData.GetTotalLevels(prof.statAllocations)
+		if type(pveData) == "table" and type(pveData.GetTotalLevels) == "function" and type(prof) == "table" and type(prof.statAllocations) == "table" then
+			local okL, lvls = pcall(pveData.GetTotalLevels, prof.statAllocations)
+			if okL and type(lvls) == "number" then
+				totalLvls = lvls
+			end
 		end
 		local pointAgent = self:GetCurrentPointAgent() or "?"
+		local hgCount = self:GetHourglassCount()
 		return string.format(
-			"PvE Coins: %d | Gems: %d | Upgrades: %d | Point Char: %s\nCrates: %d Ready / %d Pending / %d Slots (%d Empty, %d Bag)\nAugment Index Claimable: %d (+%d Gems)",
+			"PvE Coins: %d | Gems: %d | Upgrades: %d | Point Char: %s\nCrates: %d Ready / %d Counting / %d Pending / %d Slots (%d Empty, %d Bag) | Hourglass: %d\nCrate Mode: %s | Augment Index Claimable: %d (+%d Gems)",
 			math.floor(getPvECoins()),
 			math.floor(getGems()),
 			totalLvls,
 			tostring(pointAgent),
 			readyCount,
+			countingCount,
 			pendingCount,
 			unlocked,
 			#emptySlots,
 			availCount,
+			hgCount,
+			tostring(cratePriority),
 			claimableAugs,
 			claimableGems
 		)
@@ -4900,7 +5780,7 @@ local ProgressionLoot = (function()
 			if not running then
 				break
 			end
-			ensurePopupListener()
+			bindListeners()
 			local now = os.clock()
 			if autoUpgradeEnabled and now - lastUpgradeAt >= 0.9 then
 				lastUpgradeAt = now
@@ -4909,14 +5789,17 @@ local ProgressionLoot = (function()
 					ProgMod:RefreshProfile()
 				else
 					local pveData = GameBridge:GetSharedData("PVE/ProgressionPVE")
-					local target = selectedStat
+					local target: string? = selectedStat
 					local cost: number? = nil
 					if target == "ALL" then
 						target, cost = ProgMod:PickCheapestStat(prof)
-					elseif pveData and prof.statAllocations then
-						cost = pveData.GetUpgradeCost(target, prof.statAllocations[target] or 0)
+					elseif type(pveData) == "table" and type(pveData.GetUpgradeCost) == "function" and type(prof.statAllocations) == "table" then
+						local okC, c = pcall(pveData.GetUpgradeCost, target, prof.statAllocations[target] or 0)
+						if okC then
+							cost = c
+						end
 					end
-					if target and cost and getPvECoins() >= cost then
+					if target and type(cost) == "number" and getPvECoins() >= cost then
 						ProgMod:BuyUpgrade(target)
 					end
 				end
@@ -4943,9 +5826,9 @@ local ProgressionLoot = (function()
 				lastAugmentClaimAt = now
 				local augData = GameBridge:GetSharedData("PVE/AugmentIndex")
 				local idx = GameBridge:GetDataKey("PvE/AugmentIndex")
-				if augData and type(idx) == "table" then
-					local list = augData.Claimable(idx)
-					if list and #list > 0 then
+				if type(augData) == "table" and type(augData.Claimable) == "function" and type(idx) == "table" then
+					local okC, list = pcall(augData.Claimable, idx)
+					if okC and type(list) == "table" and #list > 0 then
 						ProgMod:ClaimAllAugmentGems()
 					end
 				end
@@ -4973,15 +5856,40 @@ local QuestsShop = (function()
 	local QSMod = {}
 	local notifyCb: ((string, string, Color3?, number?) -> ())? = nil
 	local running = true
-	local listenersBound = false
+	local questListenersBound = false
+	local shopListenersBound = false
+	local codeBridgeConn: any = nil
 
 	local cachedQuests: { [string]: any } = {}
+	local resumeAttemptAt: { [string]: number } = {}
 	local autoQuestsEnabled = false
 	local lastQuestScanAt = 0
 
+	local FALLBACK_CODE_ERRORS = {
+		used = "Code has already been redeemed.",
+		err = "Couldn't redeem this code. Try again.",
+		inv = "This code does not exist.",
+		exp = "Code has expired.",
+		ns = "Code is not yet available.",
+		cons = "Code has reached its max uses.",
+	}
+
+	local EXCLUDED_SKILLTREE = {
+		Dabura = true,
+		Eso = true,
+		FingerBearer = true,
+		Kechizu = true,
+		MahoragaTest = true,
+		Malenia = true,
+		MegaKnight = true,
+		SeniorGojo = true,
+		SeniorThukuna = true,
+		Yuuji = true,
+	}
+
 	local function getQuestMap(): { [string]: any }
 		local qc = GameBridge:GetController("Quest/QuestController", false)
-		if qc and type(qc.Quests) == "table" then
+		if type(qc) == "table" and type(qc.Quests) == "table" then
 			for k, v in pairs(qc.Quests) do
 				cachedQuests[k] = v
 			end
@@ -4991,7 +5899,7 @@ local QuestsShop = (function()
 
 	local function getQuestStates()
 		local st = GameBridge:GetSharedData("Quests/States")
-		if st and type(st.States) == "table" and type(st.Actions) == "table" then
+		if type(st) == "table" and type(st.States) == "table" and type(st.Actions) == "table" then
 			return st.States, st.Actions
 		end
 		return {
@@ -5010,36 +5918,83 @@ local QuestsShop = (function()
 	end
 
 	local function bindListeners()
-		if listenersBound then
-			return
-		end
-		listenersBound = true
-		pcall(function()
+		if not questListenersBound then
 			local qNet = GameBridge:GetNetwork("Quests")
-			if qNet and qNet.Status and qNet.Status.listen then
-				qNet.Status.listen(function(pkt)
-					if not running or type(pkt) ~= "table" then
-						return
+			if type(qNet) == "table" then
+				questListenersBound = true
+				pcall(function()
+					if qNet.Status and type(qNet.Status.listen) == "function" then
+						qNet.Status.listen(function(pkt)
+							if not running or type(pkt) ~= "table" then
+								return
+							end
+							if pkt.Full then
+								table.clear(cachedQuests)
+							end
+							if type(pkt.Entries) == "table" then
+								for _, entry in ipairs(pkt.Entries) do
+									if type(entry) == "table" and type(entry.QuestId) == "string" then
+										cachedQuests[entry.QuestId] = entry
+									end
+								end
+							end
+							if type(pkt.Removed) == "table" then
+								for _, qid in ipairs(pkt.Removed) do
+									if type(qid) == "string" then
+										cachedQuests[qid] = nil
+									end
+								end
+							end
+						end)
 					end
-					if pkt.Full then
-						table.clear(cachedQuests)
-					end
-					if type(pkt.Entries) == "table" then
-						for _, entry in ipairs(pkt.Entries) do
-							cachedQuests[entry.QuestId] = entry
-						end
-					end
-					if type(pkt.Removed) == "table" then
-						for _, qid in ipairs(pkt.Removed) do
-							cachedQuests[qid] = nil
-						end
+					if qNet.RequestReady and type(qNet.RequestReady.send) == "function" then
+						pcall(qNet.RequestReady.send)
 					end
 				end)
 			end
-			if qNet and qNet.RequestReady and qNet.RequestReady.send then
-				pcall(qNet.RequestReady.send)
+		end
+
+		if not shopListenersBound then
+			local itemNet = GameBridge:GetNetwork("ItemShop")
+			if type(itemNet) == "table" and itemNet.Result and type(itemNet.Result.listen) == "function" then
+				shopListenersBound = true
+				pcall(function()
+					itemNet.Result.listen(function(res)
+						if not running or type(res) ~= "table" or not notifyCb then
+							return
+						end
+						local itemName = tostring(res.item or "Item")
+						local code = tostring(res.code or "Unknown")
+						if code == "Bought" then
+							notifyCb("Item Shop", "Purchased " .. itemName, Color3.fromRGB(52, 211, 153), 3)
+						else
+							local waitSec = tonumber(res.wait) or 0
+							local extra = waitSec > 0 and string.format(" (%ds)", waitSec) or ""
+							notifyCb("Item Shop", string.format("%s: %s%s", itemName, code, extra), Color3.fromRGB(251, 191, 36), 3.5)
+						end
+					end)
+				end)
 			end
-		end)
+		end
+
+		if codeBridgeConn == nil then
+			local popupBridge = GameBridge:GetClientBridge("Popup")
+			if popupBridge and type(popupBridge.Connect) == "function" then
+				pcall(function()
+					codeBridgeConn = popupBridge:Connect(function(pkt)
+						if not running or type(pkt) ~= "table" or not notifyCb then
+							return
+						end
+						if pkt.Type == "FailCode" then
+							local msg = FALLBACK_CODE_ERRORS[tostring(pkt.Status or "")] or ("Code error: " .. tostring(pkt.Status or "Failed"))
+							notifyCb("Redeem Code", msg, Color3.fromRGB(248, 113, 113), 4)
+						elseif pkt.Type == "SuccessCode" then
+							notifyCb("Redeem Code", string.format("Redeemed +%s %s", tostring(pkt.RewardValue or ""), tostring(pkt.RewardType or "")), Color3.fromRGB(52, 211, 153), 4)
+						end
+					end)
+				end)
+			end
+		end
 	end
 
 	function QSMod:SetNotifyCallback(cb)
@@ -5050,9 +6005,9 @@ local QuestsShop = (function()
 		autoQuestsEnabled = enabled == true
 	end
 
-	function QSMod:GetQuestCounts(): (number, number, number)
+	function QSMod:GetQuestCounts(): (number, number, number, number)
 		local states = getQuestStates()
-		local avail, active, claimable = 0, 0, 0
+		local avail, active, claimable, paused = 0, 0, 0, 0
 		for _, entry in pairs(getQuestMap()) do
 			if type(entry) == "table" then
 				if entry.State == states.Available then
@@ -5061,22 +6016,25 @@ local QuestsShop = (function()
 					active += 1
 				elseif entry.State == states.Claimable then
 					claimable += 1
+				elseif entry.State == states.Paused then
+					paused += 1
 				end
 			end
 		end
-		return avail, active, claimable
+		return avail, active, claimable, paused
 	end
 
-	function QSMod:AcceptAndClaimAllQuests(): (boolean, string)
+	function QSMod:AcceptAndClaimAllQuests(isAuto: boolean?): (boolean, string)
 		local qNet = GameBridge:GetNetwork("Quests")
-		if not qNet or not qNet.Action then
+		if type(qNet) ~= "table" or not qNet.Action or type(qNet.Action.send) ~= "function" then
 			return false, "Quests network unavailable"
 		end
 		local states, actions = getQuestStates()
-		if qNet.RequestReady and qNet.RequestReady.send then
+		if qNet.RequestReady and type(qNet.RequestReady.send) == "function" then
 			pcall(qNet.RequestReady.send)
 		end
-		local accepted, claimed = 0, 0
+		local accepted, resumed, claimed = 0, 0, 0
+		local now = os.clock()
 		for qid, entry in pairs(getQuestMap()) do
 			if type(entry) == "table" then
 				if entry.State == states.Available then
@@ -5093,34 +6051,64 @@ local QuestsShop = (function()
 					if ok then
 						claimed += 1
 					end
+				elseif entry.State == states.Paused then
+					if not isAuto or (now - (resumeAttemptAt[qid] or 0) >= 6) then
+						resumeAttemptAt[qid] = now
+						local ok = pcall(function()
+							qNet.Action.send({ QuestId = qid, Action = actions.Resume })
+						end)
+						if ok then
+							resumed += 1
+						end
+					end
 				end
 			end
 		end
-		if accepted == 0 and claimed == 0 then
-			return false, "No available or claimable quests"
+		if accepted == 0 and resumed == 0 and claimed == 0 then
+			return false, "No available, paused, or claimable quests"
 		end
-		return true, string.format("Accepted %d, Claimed %d quest(s)", accepted, claimed)
+		return true, string.format("Accepted %d, Resumed %d, Claimed %d quest(s)", accepted, resumed, claimed)
 	end
 
-	function QSMod:GetAgentOptions(): ({ string }, { [string]: string })
+	function QSMod:GetAgentOptions(): ({ string }, { [string]: string }, { [string]: string })
 		local labels: { string } = {}
 		local map: { [string]: string } = {}
+		local idToLabel: { [string]: string } = {}
 		local shared = ReplicatedStorage:FindFirstChild("Shared")
 		local data = shared and shared:FindFirstChild("Data")
 		local agentFolder = data and data:FindFirstChild("Agent")
-		local rows: { { Id: string, Label: string, Order: number } } = {}
+		local unlockedAgents = GameBridge:GetDataKey("UnlockedAgents")
+		local progAgents = GameBridge:GetSharedData("Progression/ProgressionAgents")
 
+		local function isSkillTreeValid(agentId: string): boolean
+			if type(progAgents) == "table" and type(progAgents.IsValid) == "function" then
+				local okV, resV = pcall(progAgents.IsValid, agentId)
+				if okV then
+					return resV == true
+				end
+			end
+			return EXCLUDED_SKILLTREE[agentId] ~= true
+		end
+
+		local rows: { { Id: string, Label: string, Bucket: number, Order: number } } = {}
 		if agentFolder then
-			for _, m in ipairs(agentFolder:GetChildren()) do
+			for _, m in ipairs(agentFolder:GetDescendants()) do
 				if m:IsA("ModuleScript") then
 					local d = GameBridge:SafeRequire(m)
-					if type(d) == "table" and not d.Disabled then
-						local disp = d.DisplayName or m.Name
-						local tag = d.PrivatePlusOnly and " [PS+]" or (d.Unlockable and " [Unlock]" or "")
+					if type(d) == "table" and not d.Disabled and not d.ManualGive then
+						local disp = (type(d.DisplayName) == "string" and d.DisplayName ~= "") and d.DisplayName or m.Name
+						local isUnlocked = not d.PrivatePlusOnly and (not d.Unlockable or (type(unlockedAgents) == "table" and unlockedAgents[m.Name] == true))
+						local treeValid = isSkillTreeValid(m.Name)
+						local bucket = (isUnlocked and treeValid and 1)
+							or (isUnlocked and 2)
+							or (treeValid and 3)
+							or 4
+						local tag = d.PrivatePlusOnly and " [PS+]" or (d.Unlockable and (isUnlocked and "" or " [Unlock]") or "")
 						local lbl = string.format("%s (%s)%s", disp, m.Name, tag)
 						table.insert(rows, {
 							Id = m.Name,
 							Label = lbl,
+							Bucket = bucket,
 							Order = (type(d.IconOrder) == "number") and d.IconOrder or 9999,
 						})
 					end
@@ -5129,38 +6117,46 @@ local QuestsShop = (function()
 		end
 
 		table.sort(rows, function(a, b)
-			if a.Order == b.Order then
-				return a.Id < b.Id
+			if a.Bucket ~= b.Bucket then
+				return a.Bucket < b.Bucket
 			end
-			return a.Order < b.Order
+			if a.Order ~= b.Order then
+				return a.Order < b.Order
+			end
+			return a.Id < b.Id
 		end)
 
 		for _, r in ipairs(rows) do
-			table.insert(labels, r.Label)
-			map[r.Label] = r.Id
+			if not idToLabel[r.Id] then
+				table.insert(labels, r.Label)
+				map[r.Label] = r.Id
+				idToLabel[r.Id] = r.Label
+			end
 		end
 		if #labels == 0 then
 			labels = { "The Honored One (Gojo)", "The King of Curses (Sukuna)", "Shadow Prodigy (Megumi)" }
 			map[labels[1]] = "Gojo"
 			map[labels[2]] = "Sukuna"
 			map[labels[3]] = "Megumi"
+			idToLabel.Gojo = labels[1]
+			idToLabel.Sukuna = labels[2]
+			idToLabel.Megumi = labels[3]
 		end
-		return labels, map
+		return labels, map, idToLabel
 	end
 
 	function QSMod:SwitchAgent(agentId: string): (boolean, string)
-		if not agentId or agentId == "" then
+		if type(agentId) ~= "string" or agentId == "" then
 			return false, "Invalid agent"
 		end
 		local ac = GameBridge:GetController("Agent/AgentController", false)
-		if ac and type(ac.ChangeCharacterRequest) == "function" then
-			local ok, err = pcall(function()
+		if type(ac) == "table" and type(ac.ChangeCharacterRequest) == "function" and GameBridge:IsPlayerDataControllerLoaded() then
+			local ok = pcall(function()
 				ac:ChangeCharacterRequest(agentId)
 			end)
 			if ok then
 				return true, "Requested Agent: " .. agentId
 			end
-			return false, tostring(err)
 		end
 		local fired = GameBridge:FireClientBridge("Agent", { Type = "Change", Name = agentId })
 		return fired, fired and ("Sent Agent switch: " .. agentId) or "Agent bridge unavailable"
@@ -5168,72 +6164,128 @@ local QuestsShop = (function()
 
 	function QSMod:OpenSkillTree(agentId: string): (boolean, string)
 		local pc = GameBridge:GetController("Progression/ProgressionController", false)
-		if pc and type(pc.OpenTree) == "function" then
+		if type(pc) == "table" and type(pc.OpenTree) == "function" and pc.ProgressionInterface ~= nil then
 			local ok, res = pcall(function()
 				return pc:OpenTree(agentId)
 			end)
 			if ok and res then
 				return true, "Opened Skill Tree: " .. agentId
 			end
-			return false, "Skill Tree unavailable for " .. agentId
 		end
-		return false, "ProgressionController not initialized"
+		local okGui, guiName = GameBridge:EnablePlayerGuiFallback({ "Progression", "SkillTree" })
+		if okGui then
+			return true, "Opened Skill Tree UI (" .. tostring(guiName) .. ")"
+		end
+		return false, "Skill Tree unavailable for " .. tostring(agentId)
 	end
 
-	function QSMod:GetItemShopOptions(): ({ string }, { [string]: string })
+	function QSMod:GetItemShopOptions(): ({ string }, { [string]: string }, { [string]: string })
 		local itemData = GameBridge:GetSharedData("ItemData")
 		local labels: { string } = {}
 		local map: { [string]: string } = {}
-		if itemData and type(itemData.ShopOrder) == "table" and type(itemData.Items) == "table" then
+		local idToLabel: { [string]: string } = {}
+		if type(itemData) == "table" and type(itemData.ShopOrder) == "table" and type(itemData.Items) == "table" then
 			for _, id in ipairs(itemData.ShopOrder) do
-				local info = itemData.Items[id]
-				local disp = (info and info.DisplayName) or id
-				local price = (info and info.Price) or "?"
-				local lbl = string.format("%s (%s Gems) [%s]", disp, tostring(price), id)
-				table.insert(labels, lbl)
-				map[lbl] = id
+				if type(id) == "string" and id ~= "" then
+					local info = itemData.Items[id]
+					local disp = (type(info) == "table" and type(info.DisplayName) == "string") and info.DisplayName or id
+					local price = (type(info) == "table" and info.Price ~= nil) and tostring(info.Price) or "?"
+					local lbl = string.format("%s (%sG)", disp, price)
+					if map[lbl] ~= nil then
+						lbl = string.format("%s (%sG) [%s]", disp, price, id)
+					end
+					table.insert(labels, lbl)
+					map[lbl] = id
+					idToLabel[id] = lbl
+				end
 			end
 		end
 		if #labels == 0 then
-			labels = { "Hammer Shatter (100 Gems) [HammerShatter]" }
+			labels = { "Hammer Shatter (100G)" }
 			map[labels[1]] = "HammerShatter"
+			idToLabel.HammerShatter = labels[1]
 		end
-		return labels, map
+		return labels, map, idToLabel
 	end
 
 	function QSMod:BuyShopItem(itemId: string): (boolean, string)
 		local net = GameBridge:GetNetwork("ItemShop")
-		if not net or not net.Buy then
+		if type(net) ~= "table" or not net.Buy or type(net.Buy.send) ~= "function" then
 			return false, "ItemShop network unavailable"
 		end
 		local ok, err = pcall(function()
 			net.Buy.send({ item = itemId })
 		end)
-		return ok, ok and ("Purchased request sent: " .. itemId) or tostring(err)
+		return ok, ok and ("Purchased request sent: " .. tostring(itemId)) or tostring(err)
 	end
 
 	function QSMod:OpenShopUI(): (boolean, string)
-		local sc = GameBridge:GetController("Popups/ShopController", false)
-		if sc and type(sc.OpenShop) == "function" then
-			local ok = pcall(function()
-				sc:OpenShop("Shop")
-			end)
+		local itemShop = GameBridge:GetController("Item/Shop", false)
+		if type(itemShop) == "table" and type(itemShop.Open) == "function" and GameBridge:IsPlayerDataControllerLoaded() then
+			local ok = pcall(itemShop.Open)
 			if ok then
-				return true, "Opened Shop UI"
+				return true, "Opened Item Shop UI"
 			end
 		end
-		return false, "ShopController not initialized"
+		local okGui, guiName = GameBridge:EnablePlayerGuiFallback({ "ItemShop" })
+		if okGui then
+			return true, "Opened Item Shop (" .. tostring(guiName) .. ")"
+		end
+		local prompt = GameBridge:FindScriptablePrompt({ "ItemShopPrompt", "JovaPrompt", "ShopPrompt" })
+		if prompt then
+			local okP, msgP = GameBridge:TriggerPrompt(prompt)
+			if okP then
+				return true, msgP
+			end
+		end
+		return false, "Item Shop UI not initialized yet (step near Jova NPC)"
+	end
+
+	function QSMod:OpenGemShopUI(): (boolean, string)
+		local sc = GameBridge:GetController("Popups/ShopController", false)
+		if type(sc) == "table" then
+			if type(sc.OpenShop) == "function" then
+				local ok = pcall(function()
+					sc:OpenShop("Shop")
+				end)
+				if ok then
+					return true, "Opened Gem & Gacha Shop"
+				end
+			end
+			if type(sc.ShopInterface) == "table" and type(sc.ShopInterface.Show) == "function" then
+				if type(sc.ShopStore) == "table" and type(sc.ShopStore.SetState) == "function" then
+					pcall(function()
+						sc.ShopStore:SetState({ displayMode = "Shop" })
+					end)
+				end
+				local okShow = pcall(function()
+					sc.ShopInterface:Show()
+				end)
+				if okShow then
+					return true, "Opened Gem & Gacha Shop"
+				end
+			end
+		end
+		local okGui, guiName = GameBridge:EnablePlayerGuiFallback({ "Shop" })
+		if okGui then
+			return true, "Opened Shop UI (" .. tostring(guiName) .. ")"
+		end
+		return false, "Gem Shop UI not initialized"
 	end
 
 	function QSMod:OpenCodesUI(): (boolean, string)
 		local pc = GameBridge:GetController("Popups/PopupController", false)
-		if pc and pc.CodeInterface and type(pc.CodeInterface.Show) == "function" then
+		if type(pc) == "table" and type(pc.CodeInterface) == "table" and type(pc.CodeInterface.Show) == "function" then
 			local ok = pcall(function()
 				pc.CodeInterface:Show()
 			end)
 			if ok then
 				return true, "Opened Codes UI"
 			end
+		end
+		local okGui, guiName = GameBridge:EnablePlayerGuiFallback({ "Code", "Codes" })
+		if okGui then
+			return true, "Opened Codes UI (" .. tostring(guiName) .. ")"
 		end
 		return false, "Codes UI not initialized"
 	end
@@ -5251,20 +6303,21 @@ local QuestsShop = (function()
 	end
 
 	function QSMod:GetStatusText(): string
-		local avail, active, claimable = self:GetQuestCounts()
+		local avail, active, claimable, paused = self:GetQuestCounts()
 		local curAgent = GameBridge:GetDataKey("Agent")
-		if type(curAgent) ~= "string" then
+		if type(curAgent) ~= "string" or curAgent == "" then
 			local ac = GameBridge:GetController("Agent/AgentController", false)
-			curAgent = (ac and ac.CurrentAgent) or "Unknown"
+			curAgent = (type(ac) == "table" and type(ac.CurrentAgent) == "string" and ac.CurrentAgent ~= "") and ac.CurrentAgent or "Unknown"
 		end
 		local gems = GameBridge:GetDataKey("Gems")
 		return string.format(
-			"Current Agent: %s | Gems: %d\nQuests — Claimable: %d | Active: %d | Available: %d\nAuto Quests: %s",
+			"Current Agent: %s | Gems: %d\nQuests — Claimable: %d | Active: %d | Available: %d | Paused: %d\nAuto Quests: %s",
 			tostring(curAgent),
 			type(gems) == "number" and math.floor(gems) or 0,
 			claimable,
 			active,
 			avail,
+			paused,
 			autoQuestsEnabled and "ON" or "OFF"
 		)
 	end
@@ -5277,11 +6330,12 @@ local QuestsShop = (function()
 			if not running then
 				break
 			end
+			bindListeners()
 			if autoQuestsEnabled and os.clock() - lastQuestScanAt >= 1.5 then
 				lastQuestScanAt = os.clock()
-				local avail, _, claimable = QSMod:GetQuestCounts()
-				if avail > 0 or claimable > 0 then
-					QSMod:AcceptAndClaimAllQuests()
+				local avail, _, claimable, paused = QSMod:GetQuestCounts()
+				if avail > 0 or claimable > 0 or paused > 0 then
+					QSMod:AcceptAndClaimAllQuests(true)
 				end
 			end
 		end
@@ -5289,6 +6343,12 @@ local QuestsShop = (function()
 
 	function QSMod:Destroy()
 		running = false
+		if codeBridgeConn and type(codeBridgeConn.Disconnect) == "function" then
+			pcall(function()
+				codeBridgeConn:Disconnect()
+			end)
+			codeBridgeConn = nil
+		end
 	end
 
 	return QSMod
@@ -5303,6 +6363,7 @@ local MoveTP = (function()
 
 	local LocalPlayer = Players.LocalPlayer
 	local Mod = {}
+	local RENDER_BIND_NAME = "ZeroSnowHub_MoveOverride"
 
 	local antiAfkEnabled = true
 	local walkSpeedEnabled = false
@@ -5312,14 +6373,17 @@ local MoveTP = (function()
 	local flyEnabled = false
 	local flySpeedVal = 65
 	local noclipEnabled = false
+	local infiniteJumpEnabled = false
 
 	local defaultWalkSpeed: number? = nil
 	local defaultJumpPower: number? = nil
 	local savedCollide: { [BasePart]: boolean } = {}
+	local renderBound = false
 
 	local flyBV: BodyVelocity? = nil
 	local flyBG: BodyGyro? = nil
 	local idledConn: RBXScriptConnection? = nil
+	local jumpReqConn: RBXScriptConnection? = nil
 	local heartbeatConn: RBXScriptConnection? = nil
 	local steppedConn: RBXScriptConnection? = nil
 	local charAddedConn: RBXScriptConnection? = nil
@@ -5440,6 +6504,7 @@ local MoveTP = (function()
 				defaultJumpPower = hum.JumpPower
 			end
 			pcall(function()
+				hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
 				hum.UseJumpPower = true
 				hum.JumpPower = jumpPowerVal
 			end)
@@ -5448,6 +6513,35 @@ local MoveTP = (function()
 				hum.JumpPower = defaultJumpPower :: number
 			end)
 			defaultJumpPower = nil
+		end
+	end
+
+	local function unbindMoveRenderStep()
+		if renderBound then
+			renderBound = false
+			pcall(function()
+				RunService:UnbindFromRenderStep(RENDER_BIND_NAME)
+			end)
+		end
+	end
+
+	local function syncMoveRenderStep()
+		if not destroyed and (walkSpeedEnabled or jumpPowerEnabled) then
+			if not renderBound then
+				renderBound = true
+				-- Run after game MovementController (Camera.Value) so WalkSpeed/JumpPower aren't overwritten each frame
+				RunService:BindToRenderStep(RENDER_BIND_NAME, Enum.RenderPriority.Camera.Value + 5, function()
+					if destroyed or (not walkSpeedEnabled and not jumpPowerEnabled) then
+						return
+					end
+					local _, _, hum = GameBridge:GetCharacterParts()
+					if hum and hum.Health > 0 then
+						applySpeedAndJump(hum)
+					end
+				end)
+			end
+		else
+			unbindMoveRenderStep()
 		end
 	end
 
@@ -5469,6 +6563,18 @@ local MoveTP = (function()
 		end
 	end
 
+	jumpReqConn = UserInputService.JumpRequest:Connect(function()
+		if not infiniteJumpEnabled or destroyed then
+			return
+		end
+		local _, _, hum = GameBridge:GetCharacterParts()
+		if hum and hum.Health > 0 then
+			pcall(function()
+				hum:ChangeState(Enum.HumanoidStateType.Jumping)
+			end)
+		end
+	end)
+
 	function Mod:SetAntiAfk(enabled: boolean)
 		antiAfkEnabled = enabled == true
 	end
@@ -5482,6 +6588,7 @@ local MoveTP = (function()
 		if hum then
 			applySpeedAndJump(hum)
 		end
+		syncMoveRenderStep()
 	end
 
 	function Mod:SetJumpPower(enabled: boolean, val: number?)
@@ -5493,6 +6600,31 @@ local MoveTP = (function()
 		if hum then
 			applySpeedAndJump(hum)
 		end
+		syncMoveRenderStep()
+	end
+
+	function Mod:ResetMovementDefaults()
+		walkSpeedEnabled = false
+		jumpPowerEnabled = false
+		walkSpeedVal = 32
+		jumpPowerVal = 75
+		unbindMoveRenderStep()
+		local _, _, hum = GameBridge:GetCharacterParts()
+		if hum then
+			applySpeedAndJump(hum)
+			pcall(function()
+				if defaultWalkSpeed == nil and hum.WalkSpeed > 24 then
+					hum.WalkSpeed = 16
+				end
+				if defaultJumpPower == nil and hum.JumpPower > 60 then
+					hum.JumpPower = 50
+				end
+			end)
+		end
+	end
+
+	function Mod:SetInfiniteJump(enabled: boolean)
+		infiniteJumpEnabled = enabled == true
 	end
 
 	function Mod:SetFly(enabled: boolean, speed: number?)
@@ -5530,6 +6662,18 @@ local MoveTP = (function()
 		return GameBridge:TeleportTo(target, 3.0)
 	end
 
+	local function getPromptPosition(parentInst: Instance?): Vector3?
+		if not parentInst then
+			return nil
+		end
+		if parentInst:IsA("BasePart") then
+			return parentInst.Position
+		elseif parentInst:IsA("Attachment") then
+			return parentInst.WorldPosition
+		end
+		return nil
+	end
+
 	function Mod:InteractNearestPrompt(): (boolean, string)
 		local s = GameBridge:GetScriptables()
 		if not s then
@@ -5541,13 +6685,7 @@ local MoveTP = (function()
 		local bestDist = math.huge
 		for _, desc in ipairs(s:GetDescendants()) do
 			if desc:IsA("ProximityPrompt") and desc.Enabled then
-				local parentPart = desc.Parent
-				local pos: Vector3? = nil
-				if parentPart and parentPart:IsA("BasePart") then
-					pos = parentPart.Position
-				elseif parentPart and parentPart:IsA("Attachment") then
-					pos = parentPart.WorldPosition
-				end
+				local pos = getPromptPosition(desc.Parent)
 				if pos then
 					local d = (pos - origin).Magnitude
 					if d < bestDist then
@@ -5561,9 +6699,9 @@ local MoveTP = (function()
 			return false, "No enabled prompt found"
 		end
 		if bestDist > (bestPrompt.MaxActivationDistance or 12) then
-			local parentPart = bestPrompt.Parent
-			if parentPart and parentPart:IsA("BasePart") then
-				GameBridge:TeleportTo(parentPart.Position + Vector3.new(0, 0, 4), 2.5)
+			local targetPos = getPromptPosition(bestPrompt.Parent)
+			if targetPos then
+				GameBridge:TeleportTo(targetPos + Vector3.new(0, 0, 4), 2.5)
 				task.wait(0.1)
 			end
 		end
@@ -5577,12 +6715,13 @@ local MoveTP = (function()
 		local ws = hum and math.round(hum.WalkSpeed) or 0
 		local jp = hum and math.round(hum.JumpPower) or 0
 		return string.format(
-			"Pos: %s\nWalkSpeed: %d (%s) | JumpPower: %d (%s)\nFly: %s (%d) | Noclip: %s | Anti-AFK: %s",
+			"Pos: %s\nWalkSpeed: %d (%s) | JumpPower: %d (%s) | InfJump: %s\nFly: %s (%d) | Noclip: %s | Anti-AFK: %s",
 			posStr,
 			ws,
 			walkSpeedEnabled and "Custom" or "Default",
 			jp,
 			jumpPowerEnabled and "Custom" or "Default",
+			infiniteJumpEnabled and "ON" or "OFF",
 			flyEnabled and "ON" or "OFF",
 			flySpeedVal,
 			noclipEnabled and "ON" or "OFF",
@@ -5600,10 +6739,6 @@ local MoveTP = (function()
 		if not char or not hrp or not hum or hum.Health <= 0 then
 			destroyFlyInstances()
 			return
-		end
-
-		if walkSpeedEnabled or jumpPowerEnabled then
-			applySpeedAndJump(hum)
 		end
 
 		if flyEnabled then
@@ -5682,6 +6817,7 @@ local MoveTP = (function()
 			defaultJumpPower = nil
 			table.clear(savedCollide)
 			destroyFlyInstances()
+			syncMoveRenderStep()
 		end)
 	end
 
@@ -5690,20 +6826,23 @@ local MoveTP = (function()
 		antiAfkEnabled = false
 		walkSpeedEnabled = false
 		jumpPowerEnabled = false
+		infiniteJumpEnabled = false
 		flyEnabled = false
 		noclipEnabled = false
+		unbindMoveRenderStep()
 		destroyFlyInstances()
 		restoreNoclipParts()
 		local _, _, hum = GameBridge:GetCharacterParts()
 		if hum then
 			applySpeedAndJump(hum)
 		end
-		for _, c in ipairs({ idledConn, heartbeatConn, steppedConn, charAddedConn }) do
+		for _, c in ipairs({ idledConn, jumpReqConn, heartbeatConn, steppedConn, charAddedConn }) do
 			if c then
 				c:Disconnect()
 			end
 		end
 		idledConn = nil
+		jumpReqConn = nil
 		heartbeatConn = nil
 		steppedConn = nil
 		charAddedConn = nil
@@ -5715,6 +6854,7 @@ end)()
 -- === MAIN CONTROLLER ===
 
 local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
 
 local COLOR_OK = Color3.fromRGB(52, 211, 153)
 local COLOR_WARN = Color3.fromRGB(251, 191, 36)
@@ -5723,28 +6863,8 @@ local COLOR_INFO = Color3.fromRGB(56, 189, 248)
 local COLOR_FROST = Color3.fromRGB(125, 211, 252)
 local COLOR_PURPLE = Color3.fromRGB(192, 132, 252)
 
-local Window = ZeroSnowUI:CreateWindow({
-	Name = "ZeroSnowHub",
-	Subtitle = "Jujutsu Beatdown",
-	ToggleKey = Enum.KeyCode.RightShift,
-	DisplayOrder = 500,
-})
-
-local function notify(title: string, content: string, color: Color3?, duration: number?)
-	Window:Notify({
-		Title = title,
-		Content = content,
-		Duration = duration or 2.5,
-		Color = color,
-	})
-end
-
-LobbyQueue:SetNotifyCallback(notify)
-ProgressionLoot:SetNotifyCallback(notify)
-QuestsShop:SetNotifyCallback(notify)
-
 --====================================================
--- WORKSPACE STATE MANAGER (ZeroSnowHub Folder & Auto-Reset on Delete)
+-- WORKSPACE STATE MANAGER (ZeroSnowHub Folder & Persistence)
 --====================================================
 local function resolveExecFsFn(name: string): any
 	local okGenv, genv = pcall(function()
@@ -5769,6 +6889,7 @@ end
 local execMakeFolder = resolveExecFsFn("makefolder")
 local execIsFolder = resolveExecFsFn("isfolder")
 local execIsFile = resolveExecFsFn("isfile")
+local execReadFile = resolveExecFsFn("readfile")
 local execWriteFile = resolveExecFsFn("writefile")
 local execDelFile = resolveExecFsFn("delfile")
 local execDelFolder = resolveExecFsFn("delfolder")
@@ -5797,6 +6918,16 @@ local function isfile(path: string): boolean
 	return false
 end
 
+local function readfile(path: string): string?
+	if type(execReadFile) == "function" then
+		local ok, res = pcall(execReadFile, path)
+		if ok and type(res) == "string" then
+			return res
+		end
+	end
+	return nil
+end
+
 local function writefile(path: string, content: string)
 	if type(execWriteFile) == "function" then
 		pcall(execWriteFile, path, content)
@@ -5809,34 +6940,74 @@ local function delfile(path: string)
 	end
 end
 
-local _isResetting = false
-local workspaceFolderInitialized = false
-local inGameWorkspaceInitialized = false
-
-local featureStates = {
-	AutoJoinPad = false,
-	AutoConfirmQueue = false,
-	AutoAcceptPortal = false,
-	AutoUpgrade = false,
-	AutoCrates = false,
-	AutoPickLootPoint = true,
-	AutoAugmentClaim = false,
-	AutoQuests = false,
-	CustomWalkSpeed = false,
-	WalkSpeedValue = 32,
-	CustomJumpPower = false,
-	JumpPowerValue = 75,
-	Fly = false,
-	FlySpeed = 65,
-	Noclip = false,
-	LowEndMode = false,
-	AntiAFK = true,
+local TOGGLE_KEY_OPTIONS = {
+	"RightShift",
+	"Insert",
+	"RightControl",
+	"F4",
+	"F6",
+	"Home",
+	"End",
+	"BackSlash",
 }
+
+local function resolveToggleKeyEnum(keyName: any): Enum.KeyCode
+	if type(keyName) == "string" and keyName ~= "" then
+		local okK, kc = pcall(function()
+			return (Enum.KeyCode :: any)[keyName]
+		end)
+		if okK and typeof(kc) == "EnumItem" and kc.EnumType == Enum.KeyCode then
+			return kc
+		end
+	end
+	return Enum.KeyCode.RightShift
+end
+
+local function getDefaultFeatureStates()
+	return {
+		AutoJoinPad = false,
+		AutoConfirmQueue = false,
+		AutoAcceptPortal = false,
+		AutoIntroSkip = false,
+		AutoPickAugment = false,
+		AutoRevive = false,
+		AutoUpgrade = false,
+		AutoCrates = false,
+		AutoPickLootPoint = true,
+		AutoAugmentClaim = false,
+		AutoQuests = false,
+		CustomWalkSpeed = false,
+		WalkSpeedValue = 32,
+		CustomJumpPower = false,
+		JumpPowerValue = 75,
+		Fly = false,
+		FlySpeed = 65,
+		Noclip = false,
+		InfiniteJump = false,
+		LowEndMode = false,
+		AntiAFK = true,
+		PartySize = 4,
+		FriendsOnly = false,
+		Mutators = false,
+		Hardcore = false,
+		EventId = "AlienSorcererInvasion",
+		DifficultyId = "Grade4",
+		SelectedStat = "ALL",
+		PointTargetAgent = "AUTO",
+		CratePriority = "HIGHEST",
+		ToggleKey = "RightShift",
+	}
+end
+
+local featureStates = getDefaultFeatureStates()
 
 local TOGGLE_FEATURE_ORDER = {
 	"AutoJoinPad",
 	"AutoConfirmQueue",
 	"AutoAcceptPortal",
+	"AutoIntroSkip",
+	"AutoPickAugment",
+	"AutoRevive",
 	"AutoUpgrade",
 	"AutoCrates",
 	"AutoPickLootPoint",
@@ -5844,17 +7015,115 @@ local TOGGLE_FEATURE_ORDER = {
 	"AutoQuests",
 	"CustomWalkSpeed",
 	"CustomJumpPower",
+	"InfiniteJump",
 	"Fly",
 	"Noclip",
 	"LowEndMode",
 	"AntiAFK",
 }
 
+local _isResetting = false
+local workspaceFolderInitialized = false
+local mirrorRestoreCount = 0
+local monitorActive = true
+local pendingWorkspaceSync = false
+
 local uiControls: { [string]: any } = {}
 local queueStatusPara: any
 local progStatusPara: any
 local questStatusPara: any
 local moveStatusPara: any
+
+local function applyFeatureStatesToModules()
+	LobbyQueue:SetEventId(featureStates.EventId)
+	LobbyQueue:SetDifficultyId(featureStates.DifficultyId)
+	LobbyQueue:SetPartySize(featureStates.PartySize)
+	LobbyQueue:SetFriendsOnly(featureStates.FriendsOnly)
+	LobbyQueue:SetMutators(featureStates.Mutators)
+	LobbyQueue:SetHardcore(featureStates.Hardcore)
+	LobbyQueue:SetAutoJoinPad(featureStates.AutoJoinPad)
+	LobbyQueue:SetAutoConfirm(featureStates.AutoConfirmQueue)
+	LobbyQueue:SetAutoAcceptPortal(featureStates.AutoAcceptPortal)
+	LobbyQueue:SetAutoIntroSkip(featureStates.AutoIntroSkip)
+	LobbyQueue:SetAutoPickAugment(featureStates.AutoPickAugment)
+	LobbyQueue:SetAutoRevive(featureStates.AutoRevive)
+
+	ProgressionLoot:SetSelectedStat(featureStates.SelectedStat)
+	ProgressionLoot:SetPointTargetAgent(featureStates.PointTargetAgent)
+	ProgressionLoot:SetCratePriority(featureStates.CratePriority)
+	ProgressionLoot:SetAutoUpgrade(featureStates.AutoUpgrade)
+	ProgressionLoot:SetAutoCrates(featureStates.AutoCrates)
+	ProgressionLoot:SetAutoPickPoint(featureStates.AutoPickLootPoint)
+	ProgressionLoot:SetAutoAugmentClaim(featureStates.AutoAugmentClaim)
+
+	QuestsShop:SetAutoQuests(featureStates.AutoQuests)
+
+	MoveTP:SetWalkSpeed(featureStates.CustomWalkSpeed, featureStates.WalkSpeedValue)
+	MoveTP:SetJumpPower(featureStates.CustomJumpPower, featureStates.JumpPowerValue)
+	MoveTP:SetInfiniteJump(featureStates.InfiniteJump)
+	MoveTP:SetFly(featureStates.Fly, featureStates.FlySpeed)
+	MoveTP:SetNoclip(featureStates.Noclip)
+	MoveTP:SetAntiAfk(featureStates.AntiAFK)
+	ZeroSnowUI:SetLowEndMode(featureStates.LowEndMode)
+end
+
+local function loadPersistedFeatures()
+	if not hasExecFs or not isfolder("ZeroSnowHub") or not isfile("ZeroSnowHub/ActiveFeatures.json") then
+		return
+	end
+	local raw = readfile("ZeroSnowHub/ActiveFeatures.json")
+	if not raw or raw == "" then
+		return
+	end
+	local okDec, decoded = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if not okDec or type(decoded) ~= "table" or type(decoded.Features) ~= "table" then
+		return
+	end
+	local saved = decoded.Features
+	local defaults = getDefaultFeatureStates()
+	for k, defVal in pairs(defaults) do
+		local v = saved[k]
+		if type(defVal) == "boolean" and type(v) == "boolean" then
+			featureStates[k] = v
+		elseif type(defVal) == "number" and type(v) == "number" then
+			featureStates[k] = v
+		elseif type(defVal) == "string" and type(v) == "string" and v ~= "" then
+			featureStates[k] = v
+		end
+	end
+	featureStates.WalkSpeedValue = math.clamp(math.round(featureStates.WalkSpeedValue), 16, 120)
+	featureStates.JumpPowerValue = math.clamp(math.round(featureStates.JumpPowerValue), 50, 180)
+	featureStates.FlySpeed = math.clamp(math.round(featureStates.FlySpeed), 20, 200)
+	featureStates.PartySize = math.clamp(math.round(featureStates.PartySize), 1, 4)
+	if not table.find(TOGGLE_KEY_OPTIONS, featureStates.ToggleKey) then
+		featureStates.ToggleKey = "RightShift"
+	end
+end
+
+loadPersistedFeatures()
+applyFeatureStatesToModules()
+
+local Window = ZeroSnowUI:CreateWindow({
+	Name = "ZeroSnowHub",
+	Subtitle = "Jujutsu Beatdown",
+	ToggleKey = resolveToggleKeyEnum(featureStates.ToggleKey),
+	DisplayOrder = 500,
+})
+
+local function notify(title: string, content: string, color: Color3?, duration: number?)
+	Window:Notify({
+		Title = title,
+		Content = content,
+		Duration = duration or 2.5,
+		Color = color,
+	})
+end
+
+LobbyQueue:SetNotifyCallback(notify)
+ProgressionLoot:SetNotifyCallback(notify)
+QuestsShop:SetNotifyCallback(notify)
 
 local function syncInGameWorkspaceMirror(activeCount: number)
 	pcall(function()
@@ -5870,7 +7139,9 @@ local function syncInGameWorkspaceMirror(activeCount: number)
 		mirror:SetAttribute("WalkSpeedValue", tonumber(featureStates.WalkSpeedValue) or 32)
 		mirror:SetAttribute("JumpPowerValue", tonumber(featureStates.JumpPowerValue) or 75)
 		mirror:SetAttribute("FlySpeed", tonumber(featureStates.FlySpeed) or 65)
-		mirror:SetAttribute("ResetHint", "Delete ZeroSnowHub_Workspace or executor ZeroSnowHub folder to reset all features to default.")
+		mirror:SetAttribute("PartySize", tonumber(featureStates.PartySize) or 4)
+		mirror:SetAttribute("ToggleKey", tostring(featureStates.ToggleKey or "RightShift"))
+		mirror:SetAttribute("ResetHint", "Click Reset Features or delete executor ZeroSnowHub folder to reset.")
 
 		local enabledSub = mirror:FindFirstChild("EnabledFeatures")
 		if not enabledSub then
@@ -5895,7 +7166,6 @@ local function syncInGameWorkspaceMirror(activeCount: number)
 				existing:Destroy()
 			end
 		end
-		inGameWorkspaceInitialized = true
 	end)
 end
 
@@ -5960,6 +7230,19 @@ local function syncWorkspaceFolderState()
 	writefile("ZeroSnowHub/README_STATUS.txt", table.concat(readmeLines, "\n") .. "\n")
 end
 
+local function scheduleWorkspaceSync()
+	if pendingWorkspaceSync then
+		return
+	end
+	pendingWorkspaceSync = true
+	task.delay(0.25, function()
+		pendingWorkspaceSync = false
+		if monitorActive and not _isResetting then
+			syncWorkspaceFolderState()
+		end
+	end)
+end
+
 local function initWorkspaceFolder()
 	if hasExecFs then
 		makefolder("ZeroSnowHub")
@@ -5973,85 +7256,164 @@ end
 
 initWorkspaceFolder()
 
+local catalogState = {
+	evLabelToId = {} :: { [string]: string },
+	evIdToLabel = {} :: { [string]: string },
+	diffLabelToId = {} :: { [string]: string },
+	diffIdToLabel = {} :: { [string]: string },
+	statLabelToId = {} :: { [string]: string },
+	statIdToLabel = {} :: { [string]: string },
+	pointLabelToId = {} :: { [string]: string },
+	pointIdToLabel = {} :: { [string]: string },
+	crateLabelToId = {} :: { [string]: string },
+	crateIdToLabel = {} :: { [string]: string },
+	agentLabelToId = {} :: { [string]: string },
+	agentIdToLabel = {} :: { [string]: string },
+	itemLabelToId = {} :: { [string]: string },
+	itemIdToLabel = {} :: { [string]: string },
+	tpOptions = {} :: { string },
+	selectedAgentId = "Gojo",
+	selectedItemId = "HammerShatter",
+	selectedTp = "SpawnLocation",
+	sigEvents = "",
+	sigDiffs = "",
+	sigStats = "",
+	sigPointAgents = "",
+	sigAgents = "",
+	sigItems = "",
+}
+
+local function copyMapInto(dst: { [string]: string }, src: { [string]: string }?)
+	table.clear(dst)
+	if type(src) == "table" then
+		for k, v in pairs(src) do
+			dst[k] = v
+		end
+	end
+end
+
+local function buildTabSafe(tabName: string, builder: (any) -> ())
+	local Tab = Window:CreateTab(tabName)
+	local okTab, errTab = xpcall(function()
+		builder(Tab)
+	end, function(err)
+		return debug.traceback(tostring(err), 2)
+	end)
+	if not okTab then
+		warn("[ZeroSnowHub] Tab build error (" .. tabName .. "): " .. tostring(errTab))
+		pcall(function()
+			Tab:CreateParagraph({
+				Title = "Tab Load Error (" .. tabName .. ")",
+				Content = tostring(errTab),
+				AccentColor = COLOR_ERR,
+			})
+		end)
+	end
+end
+
 --====================================================
 -- TAB 1: PVE LOBBY
 --====================================================
-do
-	local Tab = Window:CreateTab("PVE Lobby")
-
+buildTabSafe("PVE Lobby", function(Tab)
 	queueStatusPara = Tab:CreateParagraph({
 		Title = "PVE Queue & Lobby Status",
 		Content = LobbyQueue:GetStatusText(),
-		FixedHeight = 86,
+		MinHeight = 76,
 		AccentColor = COLOR_INFO,
 	})
 
 	Tab:CreateSection("Queue Configuration")
 
-	local evOptions, evLabelToId = LobbyQueue:GetEventOptions()
-	Tab:CreateDropdown({
+	local evOptions, evL2I, evI2L = LobbyQueue:GetEventOptions()
+	copyMapInto(catalogState.evLabelToId, evL2I)
+	copyMapInto(catalogState.evIdToLabel, evI2L)
+	catalogState.sigEvents = table.concat(evOptions, "|")
+
+	uiControls.EventDropdown = Tab:CreateDropdown({
 		Name = "Event Stage",
 		Options = evOptions,
-		CurrentOption = evOptions[1],
+		CurrentOption = catalogState.evIdToLabel[LobbyQueue:GetConfig().EventId] or evOptions[1],
 		Callback = function(selectedLabel: string)
 			if _isResetting then return end
-			LobbyQueue:SetEventId(evLabelToId[selectedLabel] or selectedLabel)
+			local id = catalogState.evLabelToId[selectedLabel] or selectedLabel
+			featureStates.EventId = id
+			LobbyQueue:SetEventId(id)
+			scheduleWorkspaceSync()
 			queueStatusPara:Set({ Content = LobbyQueue:GetStatusText() })
 		end,
 	})
 
-	local diffOptions, diffLabelToId = LobbyQueue:GetDifficultyOptions()
-	Tab:CreateDropdown({
+	local diffOptions, diffL2I, diffI2L = LobbyQueue:GetDifficultyOptions()
+	copyMapInto(catalogState.diffLabelToId, diffL2I)
+	copyMapInto(catalogState.diffIdToLabel, diffI2L)
+	catalogState.sigDiffs = table.concat(diffOptions, "|")
+
+	uiControls.DifficultyDropdown = Tab:CreateDropdown({
 		Name = "Difficulty Grade",
 		Options = diffOptions,
-		CurrentOption = diffOptions[1],
+		CurrentOption = catalogState.diffIdToLabel[LobbyQueue:GetConfig().DifficultyId] or diffOptions[1],
 		Callback = function(selectedLabel: string)
 			if _isResetting then return end
-			LobbyQueue:SetDifficultyId(diffLabelToId[selectedLabel] or selectedLabel)
+			local id = catalogState.diffLabelToId[selectedLabel] or selectedLabel
+			featureStates.DifficultyId = id
+			LobbyQueue:SetDifficultyId(id)
+			scheduleWorkspaceSync()
 			queueStatusPara:Set({ Content = LobbyQueue:GetStatusText() })
 		end,
 	})
 
-	Tab:CreateSlider({
+	uiControls.PartySizeSlider = Tab:CreateSlider({
 		Name = "Party Size",
 		Range = { 1, 4 },
 		Increment = 1,
 		Suffix = " Players",
-		CurrentValue = 4,
+		CurrentValue = featureStates.PartySize,
 		Callback = function(val: number)
 			if _isResetting then return end
+			featureStates.PartySize = val
 			LobbyQueue:SetPartySize(val)
+			scheduleWorkspaceSync()
 			queueStatusPara:Set({ Content = LobbyQueue:GetStatusText() })
 		end,
 	})
 
 	uiControls.FriendsOnly = Tab:CreateToggle({
 		Name = "Friends Only",
-		CurrentValue = false,
+		CurrentValue = featureStates.FriendsOnly,
 		Callback = function(on: boolean)
 			if _isResetting then return end
+			featureStates.FriendsOnly = (on == true)
 			LobbyQueue:SetFriendsOnly(on)
+			syncWorkspaceFolderState()
 			queueStatusPara:Set({ Content = LobbyQueue:GetStatusText() })
 		end,
 	})
 
 	uiControls.Mutators = Tab:CreateToggle({
 		Name = "Enable Mutators",
-		CurrentValue = false,
+		Description = "Enables random eligible wave mutators for your chosen Difficulty Grade",
+		CurrentValue = featureStates.Mutators,
 		Callback = function(on: boolean)
 			if _isResetting then return end
+			featureStates.Mutators = (on == true)
 			LobbyQueue:SetMutators(on)
+			syncWorkspaceFolderState()
 			queueStatusPara:Set({ Content = LobbyQueue:GetStatusText() })
+			if on then
+				notify("Mutators Pool", LobbyQueue:GetMutatorSummary(), COLOR_INFO, 3)
+			end
 		end,
 	})
 
 	uiControls.Hardcore = Tab:CreateToggle({
 		Name = "Hardcore Mode (Grade 1+)",
 		Description = "1.4x Coins, no revives or drops (requires Grade 1, Special Grade, or Challenge)",
-		CurrentValue = false,
+		CurrentValue = featureStates.Hardcore,
 		Callback = function(on: boolean)
 			if _isResetting then return end
+			featureStates.Hardcore = (on == true)
 			LobbyQueue:SetHardcore(on)
+			syncWorkspaceFolderState()
 			queueStatusPara:Set({ Content = LobbyQueue:GetStatusText() })
 		end,
 	})
@@ -6073,7 +7435,7 @@ do
 	uiControls.AutoJoinPad = Tab:CreateToggle({
 		Name = "Auto Join Open Pad",
 		Description = "Automatically moves onto an open queue pad when not in a roster",
-		CurrentValue = false,
+		CurrentValue = featureStates.AutoJoinPad,
 		Callback = function(on: boolean)
 			if _isResetting then return end
 			featureStates.AutoJoinPad = (on == true)
@@ -6087,7 +7449,7 @@ do
 	uiControls.AutoConfirmQueue = Tab:CreateToggle({
 		Name = "Auto Confirm & Launch",
 		Description = "Automatically sends ConfirmConfiguration whenever queue enters Choosing",
-		CurrentValue = false,
+		CurrentValue = featureStates.AutoConfirmQueue,
 		Callback = function(on: boolean)
 			if _isResetting then return end
 			featureStates.AutoConfirmQueue = (on == true)
@@ -6128,11 +7490,11 @@ do
 		},
 	})
 
-	Tab:CreateSection("Portal & Driver")
+	Tab:CreateSection("Mode Switch & Portal")
 
 	uiControls.AutoAcceptPortal = Tab:CreateToggle({
 		Name = "Auto Accept Travel Prompts",
-		CurrentValue = false,
+		CurrentValue = featureStates.AutoAcceptPortal,
 		Callback = function(on: boolean)
 			if _isResetting then return end
 			featureStates.AutoAcceptPortal = (on == true)
@@ -6140,6 +7502,43 @@ do
 			syncWorkspaceFolderState()
 			queueStatusPara:Set({ Content = LobbyQueue:GetStatusText() })
 		end,
+	})
+
+	Tab:CreateButtonRow({
+		Height = 36,
+		Buttons = {
+			{
+				Text = "Main World",
+				Color = COLOR_INFO,
+				Callback = function()
+					local ok, msg = LobbyQueue:SwitchGameMode("Main")
+					notify("Mode Switch", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
+				end,
+			},
+			{
+				Text = "PVE Lobby",
+				Color = COLOR_PURPLE,
+				Callback = function()
+					local ok, msg = LobbyQueue:SwitchGameMode("PVELobby")
+					notify("Mode Switch", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
+				end,
+			},
+			{
+				Text = "Ranked",
+				Color = COLOR_FROST,
+				Callback = function()
+					local ok, msg = LobbyQueue:SwitchGameMode("MatchmakingLobby")
+					notify("Mode Switch", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
+				end,
+			},
+			{
+				Text = "Modes UI",
+				Callback = function()
+					local ok, msg = LobbyQueue:OpenModesUI()
+					notify("Modes Menu", msg, ok and COLOR_OK or COLOR_WARN, 2)
+				end,
+			},
+		},
 	})
 
 	Tab:CreateButton({
@@ -6151,38 +7550,112 @@ do
 			notify("Driver Portal", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
 		end,
 	})
-end
+
+	Tab:CreateSection("PVE Run Helpers")
+
+	uiControls.AutoIntroSkip = Tab:CreateToggle({
+		Name = "Auto Intro Skip Vote",
+		CurrentValue = featureStates.AutoIntroSkip,
+		Callback = function(on: boolean)
+			if _isResetting then return end
+			featureStates.AutoIntroSkip = (on == true)
+			LobbyQueue:SetAutoIntroSkip(on)
+			syncWorkspaceFolderState()
+			queueStatusPara:Set({ Content = LobbyQueue:GetStatusText() })
+		end,
+	})
+
+	uiControls.AutoPickAugment = Tab:CreateToggle({
+		Name = "Auto Pick Augment",
+		Description = "Automatically selects the first offered augment card during PVE runs",
+		CurrentValue = featureStates.AutoPickAugment,
+		Callback = function(on: boolean)
+			if _isResetting then return end
+			featureStates.AutoPickAugment = (on == true)
+			LobbyQueue:SetAutoPickAugment(on)
+			syncWorkspaceFolderState()
+			queueStatusPara:Set({ Content = LobbyQueue:GetStatusText() })
+		end,
+	})
+
+	uiControls.AutoRevive = Tab:CreateToggle({
+		Name = "Auto Revive (Free Self-Revive)",
+		CurrentValue = featureStates.AutoRevive,
+		Callback = function(on: boolean)
+			if _isResetting then return end
+			featureStates.AutoRevive = (on == true)
+			LobbyQueue:SetAutoRevive(on)
+			syncWorkspaceFolderState()
+			queueStatusPara:Set({ Content = LobbyQueue:GetStatusText() })
+		end,
+	})
+
+	Tab:CreateButtonRow({
+		Height = 36,
+		Buttons = {
+			{
+				Text = "Return to PVE Lobby",
+				Color = COLOR_WARN,
+				Callback = function()
+					local ok, msg = LobbyQueue:ReturnToPVELobby()
+					notify("PVE Run", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
+				end,
+			},
+			{
+				Text = "Skip Intro",
+				Color = COLOR_INFO,
+				Callback = function()
+					local ok, msg = LobbyQueue:VoteIntroSkip(false)
+					notify("PVE Run", msg, ok and COLOR_OK or COLOR_WARN, 2)
+				end,
+			},
+			{
+				Text = "Self Revive",
+				Color = COLOR_OK,
+				Callback = function()
+					local ok, msg = LobbyQueue:RequestSelfRevive(false)
+					notify("PVE Run", msg, ok and COLOR_OK or COLOR_WARN, 2)
+				end,
+			},
+		},
+	})
+end)
 
 --====================================================
 -- TAB 2: UPGRADES & LOOT
 --====================================================
-do
-	local Tab = Window:CreateTab("Upgrades & Loot")
-
+buildTabSafe("Upgrades & Loot", function(Tab)
 	progStatusPara = Tab:CreateParagraph({
 		Title = "Progression & Loot Telemetry",
 		Content = ProgressionLoot:GetStatusText(),
-		FixedHeight = 86,
+		MinHeight = 76,
 		AccentColor = COLOR_PURPLE,
 	})
 
 	Tab:CreateSection("PVE Stat Upgrades (Vendor)")
 
-	local statOptions, statLabelToId = ProgressionLoot:GetStatOptions()
-	Tab:CreateDropdown({
+	local statOptions, statL2I, statI2L = ProgressionLoot:GetStatOptions()
+	copyMapInto(catalogState.statLabelToId, statL2I)
+	copyMapInto(catalogState.statIdToLabel, statI2L)
+	catalogState.sigStats = table.concat(statOptions, "|")
+
+	uiControls.TargetStatDropdown = Tab:CreateDropdown({
 		Name = "Target Stat Upgrade",
 		Options = statOptions,
-		CurrentOption = statOptions[1],
+		CurrentOption = catalogState.statIdToLabel[featureStates.SelectedStat] or statOptions[1],
 		Callback = function(selectedLabel: string)
 			if _isResetting then return end
-			ProgressionLoot:SetSelectedStat(statLabelToId[selectedLabel] or "ALL")
+			local key = catalogState.statLabelToId[selectedLabel] or "ALL"
+			featureStates.SelectedStat = key
+			ProgressionLoot:SetSelectedStat(key)
+			scheduleWorkspaceSync()
 		end,
 	})
 
 	uiControls.AutoUpgrade = Tab:CreateToggle({
 		Name = "Auto Buy Upgrades",
 		Description = "Automatically upgrades selected stat (or cheapest) when PvE Coins allow",
-		CurrentValue = false,
+		CurrentValue = featureStates.AutoUpgrade,
 		Callback = function(on: boolean)
 			if _isResetting then return end
 			featureStates.AutoUpgrade = (on == true)
@@ -6217,10 +7690,47 @@ do
 
 	Tab:CreateSection("Loot Chest & Crates")
 
+	local pointOptions, pointL2I, pointI2L = ProgressionLoot:GetPointAgentOptions()
+	copyMapInto(catalogState.pointLabelToId, pointL2I)
+	copyMapInto(catalogState.pointIdToLabel, pointI2L)
+	catalogState.sigPointAgents = table.concat(pointOptions, "|")
+
+	uiControls.PointAgentDropdown = Tab:CreateDropdown({
+		Name = "Target Point Character",
+		Options = pointOptions,
+		CurrentOption = catalogState.pointIdToLabel[featureStates.PointTargetAgent] or pointOptions[1],
+		Callback = function(selectedLabel: string)
+			if _isResetting then return end
+			local id = catalogState.pointLabelToId[selectedLabel] or "AUTO"
+			featureStates.PointTargetAgent = id
+			ProgressionLoot:SetPointTargetAgent(id)
+			scheduleWorkspaceSync()
+			progStatusPara:Set({ Content = ProgressionLoot:GetStatusText() })
+		end,
+	})
+
+	local crateOptions, crateL2I, crateI2L = ProgressionLoot:GetCrateTypeOptions()
+	copyMapInto(catalogState.crateLabelToId, crateL2I)
+	copyMapInto(catalogState.crateIdToLabel, crateI2L)
+
+	uiControls.CrateTypeDropdown = Tab:CreateDropdown({
+		Name = "Crate Type / Priority",
+		Options = crateOptions,
+		CurrentOption = catalogState.crateIdToLabel[featureStates.CratePriority] or crateOptions[1],
+		Callback = function(selectedLabel: string)
+			if _isResetting then return end
+			local prio = catalogState.crateLabelToId[selectedLabel] or "HIGHEST"
+			featureStates.CratePriority = prio
+			ProgressionLoot:SetCratePriority(prio)
+			scheduleWorkspaceSync()
+			progStatusPara:Set({ Content = ProgressionLoot:GetStatusText() })
+		end,
+	})
+
 	uiControls.AutoCrates = Tab:CreateToggle({
 		Name = "Auto Insert & Open Ready Crates",
-		Description = "Fills empty slots, opens ready crates cleanly, and claims points",
-		CurrentValue = false,
+		Description = "Fills empty slots by Crate Priority, opens ready crates, and claims points",
+		CurrentValue = featureStates.AutoCrates,
 		Callback = function(on: boolean)
 			if _isResetting then return end
 			featureStates.AutoCrates = (on == true)
@@ -6231,9 +7741,9 @@ do
 	})
 
 	uiControls.AutoPickLootPoint = Tab:CreateToggle({
-		Name = "Auto Pick Point (Equipped Character)",
-		Description = "Automatically sends crate Skill Points to your currently equipped character",
-		CurrentValue = true,
+		Name = "Auto Pick Crate Points",
+		Description = "Sends crate Skill Points to Target Point Character automatically",
+		CurrentValue = featureStates.AutoPickLootPoint,
 		Callback = function(on: boolean)
 			if _isResetting then return end
 			featureStates.AutoPickLootPoint = (on == true)
@@ -6281,6 +7791,15 @@ do
 				end,
 			},
 			{
+				Text = "Hourglass (-30m)",
+				Color = COLOR_WARN,
+				Callback = function()
+					local ok, msg = ProgressionLoot:UseCursedHourglass()
+					progStatusPara:Set({ Content = ProgressionLoot:GetStatusText() })
+					notify("Cursed Hourglass", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
+				end,
+			},
+			{
 				Text = "Open Loot UI",
 				Color = COLOR_INFO,
 				Callback = function()
@@ -6295,7 +7814,7 @@ do
 
 	uiControls.AutoAugmentClaim = Tab:CreateToggle({
 		Name = "Auto Claim Augment Index Gems",
-		CurrentValue = false,
+		CurrentValue = featureStates.AutoAugmentClaim,
 		Callback = function(on: boolean)
 			if _isResetting then return end
 			featureStates.AutoAugmentClaim = (on == true)
@@ -6327,18 +7846,16 @@ do
 			},
 		},
 	})
-end
+end)
 
 --====================================================
 -- TAB 3: QUESTS & SHOP
 --====================================================
-do
-	local Tab = Window:CreateTab("Quests & Shop")
-
+buildTabSafe("Quests & Shop", function(Tab)
 	questStatusPara = Tab:CreateParagraph({
 		Title = "Quests & Agent Status",
 		Content = QuestsShop:GetStatusText(),
-		FixedHeight = 86,
+		MinHeight = 76,
 		AccentColor = COLOR_WARN,
 	})
 
@@ -6346,8 +7863,8 @@ do
 
 	uiControls.AutoQuests = Tab:CreateToggle({
 		Name = "Auto Accept & Claim Quests",
-		Description = "Accepts available quests and claims completed rewards automatically",
-		CurrentValue = false,
+		Description = "Accepts available, resumes paused, and claims completed quests",
+		CurrentValue = featureStates.AutoQuests,
 		Callback = function(on: boolean)
 			if _isResetting then return end
 			featureStates.AutoQuests = (on == true)
@@ -6359,11 +7876,11 @@ do
 	})
 
 	Tab:CreateButton({
-		Name = "Accept & Claim All Quests Now",
+		Name = "Accept, Resume & Claim Quests Now",
 		AccentColor = COLOR_OK,
 		BadgeText = "Claim",
 		Callback = function()
-			local ok, msg = QuestsShop:AcceptAndClaimAllQuests()
+			local ok, msg = QuestsShop:AcceptAndClaimAllQuests(false)
 			questStatusPara:Set({ Content = QuestsShop:GetStatusText() })
 			notify("Quests", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
 		end,
@@ -6371,15 +7888,18 @@ do
 
 	Tab:CreateSection("Agent & Skill Tree")
 
-	local agentOptions, agentLabelToId = QuestsShop:GetAgentOptions()
-	local selectedAgentId = agentLabelToId[agentOptions[1]] or "Gojo"
+	local agentOptions, agentL2I, agentI2L = QuestsShop:GetAgentOptions()
+	copyMapInto(catalogState.agentLabelToId, agentL2I)
+	copyMapInto(catalogState.agentIdToLabel, agentI2L)
+	catalogState.sigAgents = table.concat(agentOptions, "|")
+	catalogState.selectedAgentId = catalogState.agentLabelToId[agentOptions[1]] or "Gojo"
 
-	Tab:CreateDropdown({
+	uiControls.AgentDropdown = Tab:CreateDropdown({
 		Name = "Select Agent",
 		Options = agentOptions,
 		CurrentOption = agentOptions[1],
 		Callback = function(selectedLabel: string)
-			selectedAgentId = agentLabelToId[selectedLabel] or selectedLabel
+			catalogState.selectedAgentId = catalogState.agentLabelToId[selectedLabel] or selectedLabel
 		end,
 	})
 
@@ -6390,7 +7910,7 @@ do
 				Text = "Switch Agent",
 				Color = COLOR_OK,
 				Callback = function()
-					local ok, msg = QuestsShop:SwitchAgent(selectedAgentId)
+					local ok, msg = QuestsShop:SwitchAgent(catalogState.selectedAgentId)
 					questStatusPara:Set({ Content = QuestsShop:GetStatusText() })
 					notify("Agent Select", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
 				end,
@@ -6399,7 +7919,7 @@ do
 				Text = "Open Skill Tree",
 				Color = COLOR_PURPLE,
 				Callback = function()
-					local ok, msg = QuestsShop:OpenSkillTree(selectedAgentId)
+					local ok, msg = QuestsShop:OpenSkillTree(catalogState.selectedAgentId)
 					notify("Skill Tree", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
 				end,
 			},
@@ -6408,15 +7928,18 @@ do
 
 	Tab:CreateSection("Item Shop & Codes")
 
-	local itemOptions, itemLabelToId = QuestsShop:GetItemShopOptions()
-	local selectedItemId = itemLabelToId[itemOptions[1]] or "HammerShatter"
+	local itemOptions, itemL2I, itemI2L = QuestsShop:GetItemShopOptions()
+	copyMapInto(catalogState.itemLabelToId, itemL2I)
+	copyMapInto(catalogState.itemIdToLabel, itemI2L)
+	catalogState.sigItems = table.concat(itemOptions, "|")
+	catalogState.selectedItemId = catalogState.itemLabelToId[itemOptions[1]] or "HammerShatter"
 
-	Tab:CreateDropdown({
+	uiControls.ShopItemDropdown = Tab:CreateDropdown({
 		Name = "Select Shop Item",
 		Options = itemOptions,
 		CurrentOption = itemOptions[1],
 		Callback = function(selectedLabel: string)
-			selectedItemId = itemLabelToId[selectedLabel] or selectedLabel
+			catalogState.selectedItemId = catalogState.itemLabelToId[selectedLabel] or selectedLabel
 		end,
 	})
 
@@ -6427,22 +7950,30 @@ do
 				Text = "Buy Selected Item",
 				Color = COLOR_WARN,
 				Callback = function()
-					local ok, msg = QuestsShop:BuyShopItem(selectedItemId)
+					local ok, msg = QuestsShop:BuyShopItem(catalogState.selectedItemId)
 					notify("Item Shop", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
 				end,
 			},
 			{
-				Text = "Open Shop UI",
+				Text = "Item Shop UI",
 				Color = COLOR_INFO,
 				Callback = function()
 					local ok, msg = QuestsShop:OpenShopUI()
-					notify("Shop", msg, ok and COLOR_OK or COLOR_WARN, 2)
+					notify("Item Shop", msg, ok and COLOR_OK or COLOR_WARN, 2)
+				end,
+			},
+			{
+				Text = "Gem Shop UI",
+				Color = COLOR_PURPLE,
+				Callback = function()
+					local ok, msg = QuestsShop:OpenGemShopUI()
+					notify("Gem Shop", msg, ok and COLOR_OK or COLOR_WARN, 2)
 				end,
 			},
 		},
 	})
 
-	local codeInput = Tab:CreateInput({
+	uiControls.CodeInput = Tab:CreateInput({
 		Name = "Redeem Code",
 		PlaceholderText = "Enter promo code...",
 		ClearTextOnFocus = false,
@@ -6455,7 +7986,8 @@ do
 				Text = "Submit Code",
 				Color = COLOR_OK,
 				Callback = function()
-					local ok, msg = QuestsShop:RedeemCode(codeInput:Get())
+					local text = uiControls.CodeInput and uiControls.CodeInput:Get() or ""
+					local ok, msg = QuestsShop:RedeemCode(text)
 					notify("Codes", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
 				end,
 			},
@@ -6469,32 +8001,31 @@ do
 			},
 		},
 	})
-end
+end)
 
 --====================================================
 -- TAB 4: TELEPORTS & MOVE
 --====================================================
-do
-	local Tab = Window:CreateTab("Teleports & Move")
-
+buildTabSafe("Teleports & Move", function(Tab)
 	moveStatusPara = Tab:CreateParagraph({
 		Title = "Position & Movement Telemetry",
 		Content = MoveTP:GetStatusText(),
-		FixedHeight = 86,
+		MinHeight = 76,
 		AccentColor = COLOR_FROST,
 	})
 
 	Tab:CreateSection("Lobby Teleports")
 
 	local tpOptions = MoveTP:GetTeleportOptions()
-	local selectedTp = tpOptions[1] or "SpawnLocation"
+	catalogState.tpOptions = tpOptions
+	catalogState.selectedTp = tpOptions[1] or "SpawnLocation"
 
-	Tab:CreateDropdown({
+	uiControls.TeleportDropdown = Tab:CreateDropdown({
 		Name = "Lobby Destination",
 		Options = tpOptions,
-		CurrentOption = selectedTp,
+		CurrentOption = catalogState.selectedTp,
 		Callback = function(opt: string)
-			selectedTp = opt
+			catalogState.selectedTp = opt
 		end,
 	})
 
@@ -6505,9 +8036,9 @@ do
 				Text = "Teleport",
 				Color = COLOR_INFO,
 				Callback = function()
-					local ok, msg = MoveTP:TeleportToName(selectedTp)
+					local ok, msg = MoveTP:TeleportToName(catalogState.selectedTp)
 					moveStatusPara:Set({ Content = MoveTP:GetStatusText() })
-					notify("Teleport", msg .. " -> " .. selectedTp, ok and COLOR_OK or COLOR_WARN, 2)
+					notify("Teleport", msg .. " -> " .. catalogState.selectedTp, ok and COLOR_OK or COLOR_WARN, 2)
 				end,
 			},
 			{
@@ -6559,7 +8090,7 @@ do
 
 	uiControls.WalkSpeedToggle = Tab:CreateToggle({
 		Name = "Custom WalkSpeed",
-		CurrentValue = false,
+		CurrentValue = featureStates.CustomWalkSpeed,
 		Callback = function(on: boolean)
 			if _isResetting then return end
 			featureStates.CustomWalkSpeed = (on == true)
@@ -6574,18 +8105,19 @@ do
 		Range = { 16, 120 },
 		Increment = 1,
 		Suffix = " ws",
-		CurrentValue = 32,
+		CurrentValue = featureStates.WalkSpeedValue,
 		Callback = function(val: number)
 			if _isResetting then return end
 			featureStates.WalkSpeedValue = val
 			MoveTP:SetWalkSpeed(featureStates.CustomWalkSpeed, val)
+			scheduleWorkspaceSync()
 			moveStatusPara:Set({ Content = MoveTP:GetStatusText() })
 		end,
 	})
 
 	uiControls.JumpPowerToggle = Tab:CreateToggle({
 		Name = "Custom JumpPower",
-		CurrentValue = false,
+		CurrentValue = featureStates.CustomJumpPower,
 		Callback = function(on: boolean)
 			if _isResetting then return end
 			featureStates.CustomJumpPower = (on == true)
@@ -6598,20 +8130,33 @@ do
 	uiControls.JumpPowerSlider = Tab:CreateSlider({
 		Name = "JumpPower Value",
 		Range = { 50, 180 },
-		Increment = 2,
+		Increment = 1,
 		Suffix = " jp",
-		CurrentValue = 75,
+		CurrentValue = featureStates.JumpPowerValue,
 		Callback = function(val: number)
 			if _isResetting then return end
 			featureStates.JumpPowerValue = val
 			MoveTP:SetJumpPower(featureStates.CustomJumpPower, val)
+			scheduleWorkspaceSync()
+			moveStatusPara:Set({ Content = MoveTP:GetStatusText() })
+		end,
+	})
+
+	uiControls.InfiniteJumpToggle = Tab:CreateToggle({
+		Name = "Infinite Jump",
+		CurrentValue = featureStates.InfiniteJump,
+		Callback = function(on: boolean)
+			if _isResetting then return end
+			featureStates.InfiniteJump = (on == true)
+			MoveTP:SetInfiniteJump(on)
+			syncWorkspaceFolderState()
 			moveStatusPara:Set({ Content = MoveTP:GetStatusText() })
 		end,
 	})
 
 	uiControls.FlyToggle = Tab:CreateToggle({
 		Name = "Fly Mode (WASD + Space/Ctrl)",
-		CurrentValue = false,
+		CurrentValue = featureStates.Fly,
 		Callback = function(on: boolean)
 			if _isResetting then return end
 			featureStates.Fly = (on == true)
@@ -6627,18 +8172,19 @@ do
 		Range = { 20, 200 },
 		Increment = 5,
 		Suffix = " spd",
-		CurrentValue = 65,
+		CurrentValue = featureStates.FlySpeed,
 		Callback = function(val: number)
 			if _isResetting then return end
 			featureStates.FlySpeed = val
 			MoveTP:SetFly(featureStates.Fly, val)
+			scheduleWorkspaceSync()
 			moveStatusPara:Set({ Content = MoveTP:GetStatusText() })
 		end,
 	})
 
 	uiControls.NoclipToggle = Tab:CreateToggle({
 		Name = "Noclip",
-		CurrentValue = false,
+		CurrentValue = featureStates.Noclip,
 		Callback = function(on: boolean)
 			if _isResetting then return end
 			featureStates.Noclip = (on == true)
@@ -6648,10 +8194,33 @@ do
 			notify("Noclip", on and "Enabled" or "Disabled", on and COLOR_OK or COLOR_ERR, 2)
 		end,
 	})
-end
+
+	Tab:CreateButton({
+		Name = "Reset Speed & Jump",
+		Description = "Disables custom speed/jump overrides and restores default values",
+		AccentColor = COLOR_WARN,
+		BadgeText = "Reset",
+		Callback = function()
+			_isResetting = true
+			featureStates.CustomWalkSpeed = false
+			featureStates.CustomJumpPower = false
+			featureStates.WalkSpeedValue = 32
+			featureStates.JumpPowerValue = 75
+			MoveTP:ResetMovementDefaults()
+			if uiControls.WalkSpeedToggle then uiControls.WalkSpeedToggle:Set(false, true) end
+			if uiControls.JumpPowerToggle then uiControls.JumpPowerToggle:Set(false, true) end
+			if uiControls.WalkSpeedSlider then uiControls.WalkSpeedSlider:Set(32, true) end
+			if uiControls.JumpPowerSlider then uiControls.JumpPowerSlider:Set(75, true) end
+			_isResetting = false
+			syncWorkspaceFolderState()
+			moveStatusPara:Set({ Content = MoveTP:GetStatusText() })
+			notify("Movement", "Restored default WalkSpeed & JumpPower", COLOR_INFO, 2)
+		end,
+	})
+end)
 
 --====================================================
--- RESET & REFRESH HELPERS
+-- RESET, CATALOG SYNC & REFRESH HELPERS
 --====================================================
 local function refreshActiveTabStatus(tabName: string)
 	if tabName == "PVE Lobby" and queueStatusPara then
@@ -6665,47 +8234,180 @@ local function refreshActiveTabStatus(tabName: string)
 	end
 end
 
+local function syncCatalogDropdown(
+	ctrl: any,
+	sigKey: string,
+	prevId: string?,
+	opts: { string },
+	l2i: { [string]: string },
+	i2l: { [string]: string },
+	dstL2I: { [string]: string },
+	dstI2L: { [string]: string },
+	onResolved: ((string, boolean) -> ())?
+)
+	if not ctrl then
+		return
+	end
+	local sig = table.concat(opts, "|")
+	if sig == (catalogState :: any)[sigKey] then
+		return
+	end
+	;(catalogState :: any)[sigKey] = sig
+	copyMapInto(dstL2I, l2i)
+	copyMapInto(dstI2L, i2l)
+	ctrl:Refresh(opts, true, true)
+	local keptExact = (type(prevId) == "string" and dstI2L[prevId] ~= nil)
+	local lbl = (keptExact and dstI2L[prevId :: string]) or opts[1]
+	if lbl then
+		ctrl:Set(lbl, true)
+		local resolvedId = dstL2I[lbl] or (keptExact and (prevId :: string)) or lbl
+		if onResolved then
+			onResolved(resolvedId, not keptExact)
+		end
+	end
+end
+
+local function refreshDeferredCatalogs()
+	if not monitorActive then
+		return
+	end
+	pcall(function()
+		GameBridge:InitPlayerDataSync()
+
+		local evOpts, evL2I, evI2L = LobbyQueue:GetEventOptions()
+		syncCatalogDropdown(
+			uiControls.EventDropdown,
+			"sigEvents",
+			LobbyQueue:GetConfig().EventId or featureStates.EventId,
+			evOpts,
+			evL2I,
+			evI2L,
+			catalogState.evLabelToId,
+			catalogState.evIdToLabel,
+			function(resolvedId, didFallback)
+				if didFallback then
+					featureStates.EventId = resolvedId
+					LobbyQueue:SetEventId(resolvedId)
+				end
+			end
+		)
+
+		local diffOpts, diffL2I, diffI2L = LobbyQueue:GetDifficultyOptions()
+		syncCatalogDropdown(
+			uiControls.DifficultyDropdown,
+			"sigDiffs",
+			LobbyQueue:GetConfig().DifficultyId or featureStates.DifficultyId,
+			diffOpts,
+			diffL2I,
+			diffI2L,
+			catalogState.diffLabelToId,
+			catalogState.diffIdToLabel,
+			function(resolvedId, didFallback)
+				if didFallback then
+					featureStates.DifficultyId = resolvedId
+					LobbyQueue:SetDifficultyId(resolvedId)
+				end
+			end
+		)
+
+		local statOpts, statL2I, statI2L = ProgressionLoot:GetStatOptions()
+		syncCatalogDropdown(
+			uiControls.TargetStatDropdown,
+			"sigStats",
+			ProgressionLoot:GetSelectedStat() or featureStates.SelectedStat,
+			statOpts,
+			statL2I,
+			statI2L,
+			catalogState.statLabelToId,
+			catalogState.statIdToLabel,
+			function(resolvedId, didFallback)
+				if didFallback then
+					featureStates.SelectedStat = resolvedId
+					ProgressionLoot:SetSelectedStat(resolvedId)
+				end
+			end
+		)
+
+		local ptOpts, ptL2I, ptI2L = ProgressionLoot:GetPointAgentOptions()
+		syncCatalogDropdown(
+			uiControls.PointAgentDropdown,
+			"sigPointAgents",
+			ProgressionLoot:GetPointTargetAgent() or featureStates.PointTargetAgent,
+			ptOpts,
+			ptL2I,
+			ptI2L,
+			catalogState.pointLabelToId,
+			catalogState.pointIdToLabel,
+			function(resolvedId, didFallback)
+				if didFallback then
+					featureStates.PointTargetAgent = resolvedId
+					ProgressionLoot:SetPointTargetAgent(resolvedId)
+				end
+			end
+		)
+
+		local agOpts, agL2I, agI2L = QuestsShop:GetAgentOptions()
+		syncCatalogDropdown(
+			uiControls.AgentDropdown,
+			"sigAgents",
+			catalogState.selectedAgentId,
+			agOpts,
+			agL2I,
+			agI2L,
+			catalogState.agentLabelToId,
+			catalogState.agentIdToLabel,
+			function(resolvedId)
+				catalogState.selectedAgentId = resolvedId or "Gojo"
+			end
+		)
+
+		local itemOpts, itemL2I, itemI2L = QuestsShop:GetItemShopOptions()
+		syncCatalogDropdown(
+			uiControls.ShopItemDropdown,
+			"sigItems",
+			catalogState.selectedItemId,
+			itemOpts,
+			itemL2I,
+			itemI2L,
+			catalogState.itemLabelToId,
+			catalogState.itemIdToLabel,
+			function(resolvedId)
+				catalogState.selectedItemId = resolvedId or "HammerShatter"
+			end
+		)
+	end)
+end
+
+GameBridge:OnPlayerDataUpdated(function()
+	task.defer(refreshDeferredCatalogs)
+	task.defer(function()
+		if monitorActive then
+			refreshActiveTabStatus(Window:GetActiveTabName())
+		end
+	end)
+end)
+
+local function updateHideButtonLabel(keyName: string)
+	if uiControls.HideMenuBtn and uiControls.HideMenuBtn:IsA("TextButton") then
+		uiControls.HideMenuBtn.Text = "Hide (" .. tostring(keyName) .. ")"
+	end
+end
+
 local function resetAllFeaturesToDefault(reason: string?)
 	if _isResetting then
 		return
 	end
 	_isResetting = true
 
-	featureStates.AutoJoinPad = false
-	featureStates.AutoConfirmQueue = false
-	featureStates.AutoAcceptPortal = false
-	featureStates.AutoUpgrade = false
-	featureStates.AutoCrates = false
-	featureStates.AutoPickLootPoint = true
-	featureStates.AutoAugmentClaim = false
-	featureStates.AutoQuests = false
-	featureStates.CustomWalkSpeed = false
-	featureStates.WalkSpeedValue = 32
-	featureStates.CustomJumpPower = false
-	featureStates.JumpPowerValue = 75
-	featureStates.Fly = false
-	featureStates.FlySpeed = 65
-	featureStates.Noclip = false
-	featureStates.LowEndMode = false
-	featureStates.AntiAFK = true
+	local defaults = getDefaultFeatureStates()
+	for k, v in pairs(defaults) do
+		featureStates[k] = v
+	end
 
-	LobbyQueue:SetFriendsOnly(false)
-	LobbyQueue:SetMutators(false)
-	LobbyQueue:SetHardcore(false)
-	LobbyQueue:SetAutoJoinPad(false)
-	LobbyQueue:SetAutoConfirm(false)
-	LobbyQueue:SetAutoAcceptPortal(false)
-	ProgressionLoot:SetAutoUpgrade(false)
-	ProgressionLoot:SetAutoCrates(false)
-	ProgressionLoot:SetAutoPickPoint(true)
-	ProgressionLoot:SetAutoAugmentClaim(false)
-	QuestsShop:SetAutoQuests(false)
-	MoveTP:SetWalkSpeed(false, 32)
-	MoveTP:SetJumpPower(false, 75)
-	MoveTP:SetFly(false, 65)
-	MoveTP:SetNoclip(false)
-	MoveTP:SetAntiAfk(true)
-	ZeroSnowUI:SetLowEndMode(false)
+	applyFeatureStatesToModules()
+	MoveTP:ResetMovementDefaults()
+	Window:SetToggleKey(resolveToggleKeyEnum(featureStates.ToggleKey))
+	updateHideButtonLabel(featureStates.ToggleKey)
 
 	local resetBoolMap = {
 		FriendsOnly = false,
@@ -6714,6 +8416,9 @@ local function resetAllFeaturesToDefault(reason: string?)
 		AutoJoinPad = false,
 		AutoConfirmQueue = false,
 		AutoAcceptPortal = false,
+		AutoIntroSkip = false,
+		AutoPickAugment = false,
+		AutoRevive = false,
 		AutoUpgrade = false,
 		AutoCrates = false,
 		AutoPickLootPoint = true,
@@ -6721,6 +8426,7 @@ local function resetAllFeaturesToDefault(reason: string?)
 		AutoQuests = false,
 		WalkSpeedToggle = false,
 		JumpPowerToggle = false,
+		InfiniteJumpToggle = false,
 		FlyToggle = false,
 		NoclipToggle = false,
 		LowEndMode = false,
@@ -6731,31 +8437,75 @@ local function resetAllFeaturesToDefault(reason: string?)
 			uiControls[ctrlKey]:Set(val, true)
 		end
 	end
+
+	if uiControls.PartySizeSlider then uiControls.PartySizeSlider:Set(4, true) end
 	if uiControls.WalkSpeedSlider then uiControls.WalkSpeedSlider:Set(32, true) end
 	if uiControls.JumpPowerSlider then uiControls.JumpPowerSlider:Set(75, true) end
 	if uiControls.FlySpeedSlider then uiControls.FlySpeedSlider:Set(65, true) end
+
+	if uiControls.EventDropdown then
+		local lbl = catalogState.evIdToLabel[defaults.EventId]
+		if lbl then uiControls.EventDropdown:Set(lbl, true) end
+	end
+	if uiControls.DifficultyDropdown then
+		local lbl = catalogState.diffIdToLabel[defaults.DifficultyId]
+		if lbl then uiControls.DifficultyDropdown:Set(lbl, true) end
+	end
+	if uiControls.TargetStatDropdown then
+		local lbl = catalogState.statIdToLabel[defaults.SelectedStat]
+		if lbl then uiControls.TargetStatDropdown:Set(lbl, true) end
+	end
+	if uiControls.PointAgentDropdown then
+		local lbl = catalogState.pointIdToLabel[defaults.PointTargetAgent]
+		if lbl then uiControls.PointAgentDropdown:Set(lbl, true) end
+	end
+	if uiControls.CrateTypeDropdown then
+		local lbl = catalogState.crateIdToLabel[defaults.CratePriority]
+		if lbl then uiControls.CrateTypeDropdown:Set(lbl, true) end
+	end
+	if uiControls.AgentDropdown then
+		local agOpts = QuestsShop:GetAgentOptions()
+		if agOpts[1] then
+			uiControls.AgentDropdown:Set(agOpts[1], true)
+			catalogState.selectedAgentId = catalogState.agentLabelToId[agOpts[1]] or "Gojo"
+		end
+	end
+	if uiControls.ShopItemDropdown then
+		local itemOpts = QuestsShop:GetItemShopOptions()
+		if itemOpts[1] then
+			uiControls.ShopItemDropdown:Set(itemOpts[1], true)
+			catalogState.selectedItemId = catalogState.itemLabelToId[itemOpts[1]] or "HammerShatter"
+		end
+	end
+	if uiControls.TeleportDropdown and catalogState.tpOptions[1] then
+		uiControls.TeleportDropdown:Set(catalogState.tpOptions[1], true)
+		catalogState.selectedTp = catalogState.tpOptions[1]
+	end
+	if uiControls.ToggleKeyDropdown then
+		uiControls.ToggleKeyDropdown:Set(defaults.ToggleKey, true)
+	end
+	if uiControls.CodeInput then
+		uiControls.CodeInput:Set("")
+	end
 
 	initWorkspaceFolder()
 	refreshActiveTabStatus(Window:GetActiveTabName())
 
 	_isResetting = false
-	notify("ZeroSnowHub", reason or "Workspace folder deleted -> Reset all features to default!", COLOR_INFO, 3.5)
+	notify("ZeroSnowHub", reason or "Reset all features to default!", COLOR_INFO, 3.5)
 end
 
 --====================================================
 -- TAB 5: SETTINGS
 --====================================================
-local monitorActive = true
 local unloadAll: () -> ()
 
-do
-	local Tab = Window:CreateTab("Settings")
-
+buildTabSafe("Settings", function(Tab)
 	Tab:CreateSection("Hub Settings")
 
 	uiControls.AntiAfkToggle = Tab:CreateToggle({
 		Name = "Anti-AFK",
-		CurrentValue = true,
+		CurrentValue = featureStates.AntiAFK,
 		Callback = function(enabled: boolean)
 			if _isResetting then return end
 			featureStates.AntiAFK = (enabled == true)
@@ -6768,7 +8518,7 @@ do
 	uiControls.LowEndMode = Tab:CreateToggle({
 		Name = "Low-End Mode (Instant UI)",
 		Description = "Disables UI tween animations for lower frame overhead",
-		CurrentValue = false,
+		CurrentValue = featureStates.LowEndMode,
 		Callback = function(enabled: boolean)
 			if _isResetting then return end
 			featureStates.LowEndMode = (enabled == true)
@@ -6777,7 +8527,21 @@ do
 		end,
 	})
 
-	Tab:CreateButtonRow({
+	uiControls.ToggleKeyDropdown = Tab:CreateDropdown({
+		Name = "Menu Toggle Key",
+		Options = TOGGLE_KEY_OPTIONS,
+		CurrentOption = featureStates.ToggleKey,
+		Callback = function(keyName: string)
+			if _isResetting then return end
+			featureStates.ToggleKey = keyName
+			Window:SetToggleKey(resolveToggleKeyEnum(keyName))
+			updateHideButtonLabel(keyName)
+			syncWorkspaceFolderState()
+			notify("Toggle Key", "Menu shortcut set to " .. tostring(keyName), COLOR_INFO, 2)
+		end,
+	})
+
+	local navRow = Tab:CreateButtonRow({
 		Height = 36,
 		Buttons = {
 			{
@@ -6795,7 +8559,7 @@ do
 				end,
 			},
 			{
-				Text = "Hide (RightShift)",
+				Text = "Hide (" .. tostring(featureStates.ToggleKey) .. ")",
 				Color = COLOR_WARN,
 				Callback = function()
 					Window:SetVisible(false)
@@ -6803,12 +8567,16 @@ do
 			},
 		},
 	})
+	if navRow then
+		uiControls.HideMenuBtn = navRow:FindFirstChild("Btn_3")
+	end
 
 	Tab:CreateSection("Workspace Data (ZeroSnowHub)")
 
 	Tab:CreateParagraph({
 		Title = "Executor Workspace Folder",
-		Content = "Folder: ZeroSnowHub (assets/zerosnow_icon_v2.png, ActiveFeatures.json, README_STATUS.txt, EnabledFeatures/*.ON.txt).\nDelete ZeroSnowHub or workspace.ZeroSnowHub_Workspace to automatically reset all features.",
+		Content = "Folder: ZeroSnowHub (assets/zerosnow_icon_v2.png, ActiveFeatures.json, README_STATUS.txt, EnabledFeatures/*.ON.txt).\nClick Reset Features or delete the executor ZeroSnowHub folder to reset all settings.",
+		MinHeight = 70,
 		AccentColor = COLOR_INFO,
 	})
 
@@ -6836,7 +8604,7 @@ do
 			},
 		},
 	})
-end
+end)
 
 --====================================================
 -- LIFECYCLE & STATUS MONITOR (1.5s)
@@ -6859,6 +8627,7 @@ unloadAll = function()
 	ProgressionLoot:Destroy()
 	QuestsShop:Destroy()
 	MoveTP:Destroy()
+	GameBridge:Destroy()
 	Window:Destroy()
 	if rawget(_G, "__ZeroSnowHubCleanup") == unloadAll then
 		rawset(_G, "__ZeroSnowHubCleanup", nil)
@@ -6885,19 +8654,39 @@ rawset(_G, "ZeroSnowHub", {
 })
 
 task.spawn(function()
+	local fsMissingStreak = 0
+	local catalogRefreshTicks = 0
 	while monitorActive do
 		task.wait(1.5)
 		if not monitorActive then
 			break
 		end
+		catalogRefreshTicks += 1
+		if catalogRefreshTicks <= 8 or (catalogRefreshTicks % 4 == 0) then
+			refreshDeferredCatalogs()
+		end
 		if not _isResetting then
-			if hasExecFs and workspaceFolderInitialized then
+			local lp = Players.LocalPlayer
+			if hasExecFs and workspaceFolderInitialized and lp and lp.Parent == Players then
 				if not isfolder("ZeroSnowHub") or not isfile("ZeroSnowHub/ActiveFeatures.json") then
-					resetAllFeaturesToDefault("ZeroSnowHub folder deleted -> Reset to initial state!")
+					fsMissingStreak += 1
+					if fsMissingStreak >= 2 then
+						fsMissingStreak = 0
+						resetAllFeaturesToDefault("ZeroSnowHub folder deleted -> Reset to initial state!")
+					end
+				else
+					fsMissingStreak = 0
 				end
 			end
-			if inGameWorkspaceInitialized and not workspace:FindFirstChild("ZeroSnowHub_Workspace") then
-				resetAllFeaturesToDefault("ZeroSnowHub workspace folder removed -> Reset to initial state!")
+			if not workspace:FindFirstChild("ZeroSnowHub_Workspace") and mirrorRestoreCount < 3 then
+				mirrorRestoreCount += 1
+				local activeCount = 0
+				for _, featName in ipairs(TOGGLE_FEATURE_ORDER) do
+					if featureStates[featName] == true then
+						activeCount += 1
+					end
+				end
+				syncInGameWorkspaceMirror(activeCount)
 			end
 		end
 		if monitorActive and Window:IsVisible() and not Window:IsMinimized() then
