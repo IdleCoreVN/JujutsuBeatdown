@@ -40,7 +40,7 @@ while not LocalPlayer do
 	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
 	LocalPlayer = Players.LocalPlayer
 end
-local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+local PlayerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 5)
 
 local function getExecGlobal(name)
 	local okEnv, genv = pcall(function()
@@ -102,7 +102,7 @@ local function resolveGuiParent()
 		end
 	end
 
-	return PlayerGui
+	return PlayerGui or (LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui"))
 end
 
 local function protectGuiIfSupported(gui)
@@ -2368,8 +2368,19 @@ function ZeroSnowUILib:CreateWindow(config)
 				local sc = math.max(0.1, uiScale.Scale)
 				local unscaledW = (inner.AbsoluteSize.X > 60) and (math.floor(inner.AbsoluteSize.X / sc) - 4) or (WINDOW_W - SIDEBAR_W - 70)
 				local wrapW = math.max(180, unscaledW)
-				local sz = TextService:GetTextSize(pBody.Text, 12, Enum.Font.Gotham, Vector2.new(wrapW, 20000))
-				local bodyH = math.max(16, math.ceil(sz.Y) + 4)
+				local okSz, sz = pcall(function()
+					return TextService:GetTextSize(pBody.Text, 12, Enum.Font.Gotham, Vector2.new(wrapW, 20000))
+				end)
+				local bodyH = 16
+				if okSz and typeof(sz) == "Vector2" then
+					bodyH = math.max(16, math.ceil(sz.Y) + 4)
+				else
+					local lineCount = 1
+					for _ in string.gmatch(tostring(pBody.Text or ""), "\n") do
+						lineCount += 1
+					end
+					bodyH = math.max(16, lineCount * 16 + 4)
+				end
 				pBody.Size = UDim2.new(1, 0, 0, bodyH)
 				card.Size = UDim2.new(1, 0, 0, math.max(minH, 9 + 19 + bodyH + 11))
 				syncPageCanvas()
@@ -3625,17 +3636,20 @@ local GameBridge = (function()
 
 	local LocalPlayer = Players.LocalPlayer
 	local moduleCache: { [Instance]: any } = {}
+	local badModules: { [Instance]: boolean } = {}
+	local loadingModules: { [Instance]: boolean } = {}
 	local bridgeCache: { [string]: any } = {}
 	local waitedPaths: { [string]: boolean } = {}
 	local playerDataCache: { [string]: any }? = nil
 	local playerDataCallbacks: { (any?) -> () } = {}
 	local pdBridgeConn: any = nil
 	local pdSyncStarted = false
+	local uiBuildMode = false
 	local destroyed = false
 
 	local Bridge = {}
 
-	local function resolveChildBounded(parent: Instance?, name: string, cacheKey: string, timeoutSec: number): Instance?
+	local function resolveChildBounded(parent: Instance?, name: string, cacheKey: string, timeoutSec: number, allowWait: boolean?): Instance?
 		if not parent then
 			return nil
 		end
@@ -3643,7 +3657,7 @@ local GameBridge = (function()
 		if child then
 			return child
 		end
-		if not waitedPaths[cacheKey] then
+		if allowWait == true and not uiBuildMode and not waitedPaths[cacheKey] then
 			waitedPaths[cacheKey] = true
 			local okW, waited = pcall(function()
 				return parent:WaitForChild(name, timeoutSec)
@@ -3653,6 +3667,35 @@ local GameBridge = (function()
 			end
 		end
 		return parent:FindFirstChild(name)
+	end
+
+	local function isClientOrHeavyModule(inst: Instance?): boolean
+		if not inst then
+			return false
+		end
+		for _, folderName in ipairs({ "Client", "PlaceClient", "Libraries" }) do
+			local folder = ReplicatedStorage:FindFirstChild(folderName)
+			if folder and inst:IsDescendantOf(folder) then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function findFeatureModule(relPath: string, isPlaceClient: boolean?): Instance?
+		local baseName = isPlaceClient and "PlaceClient" or "Client"
+		local base = ReplicatedStorage:FindFirstChild(baseName)
+		local cur: Instance? = base and base:FindFirstChild("Features")
+		if not cur then
+			return nil
+		end
+		for _, part in ipairs(string.split(relPath, "/")) do
+			cur = cur and cur:FindFirstChild(part)
+			if not cur then
+				return nil
+			end
+		end
+		return cur
 	end
 
 	local function lookupDataPath(root: any, path: string): any
@@ -3672,70 +3715,130 @@ local GameBridge = (function()
 		return cur
 	end
 
-	function Bridge:SafeRequire(inst: Instance?): any
+	function Bridge:SetUiBuildMode(active: boolean)
+		uiBuildMode = (active == true)
+	end
+
+	function Bridge:IsUiBuildMode(): boolean
+		return uiBuildMode
+	end
+
+	function Bridge:GetCachedModule(inst: Instance?): any
+		if not inst or not inst:IsA("ModuleScript") then
+			return nil
+		end
+		return moduleCache[inst]
+	end
+
+	function Bridge:GetCachedController(relPath: string, isPlaceClient: boolean?): any
+		return self:GetCachedModule(findFeatureModule(relPath, isPlaceClient))
+	end
+
+	function Bridge:SafeRequireTimed(inst: Instance?, timeoutSec: number?): any
+		if destroyed or not inst or not inst:IsA("ModuleScript") then
+			return nil
+		end
+		if moduleCache[inst] ~= nil then
+			return moduleCache[inst]
+		end
+		if badModules[inst] or loadingModules[inst] or uiBuildMode then
+			return nil
+		end
+
+		loadingModules[inst] = true
+		local done = false
+		local okReq = false
+		local reqRes: any = nil
+
+		task.spawn(function()
+			local ok, res = pcall(require, inst)
+			okReq = ok
+			reqRes = res
+			done = true
+		end)
+
+		local budget = (type(timeoutSec) == "number" and timeoutSec > 0) and timeoutSec or 0.4
+		local deadline = os.clock() + budget
+		while not done and os.clock() < deadline and not destroyed do
+			task.wait(0.02)
+		end
+
+		loadingModules[inst] = nil
+		if not done then
+			badModules[inst] = true
+			return nil
+		end
+		if okReq and reqRes ~= nil then
+			moduleCache[inst] = reqRes
+			return reqRes
+		end
+		badModules[inst] = true
+		return nil
+	end
+
+	function Bridge:SafeRequire(inst: Instance?, allowYieldTimeout: number?): any
 		if not inst or not inst:IsA("ModuleScript") then
 			return nil
 		end
 		if moduleCache[inst] ~= nil then
 			return moduleCache[inst]
 		end
-		local ok, res = pcall(require, inst)
-		if ok and res ~= nil then
-			moduleCache[inst] = res
-			return res
+		if badModules[inst] or loadingModules[inst] or uiBuildMode then
+			return nil
 		end
-		return nil
+		if isClientOrHeavyModule(inst) and (type(allowYieldTimeout) ~= "number" or allowYieldTimeout <= 0) then
+			return nil
+		end
+		local timeout = (type(allowYieldTimeout) == "number" and allowYieldTimeout > 0) and allowYieldTimeout or 0.35
+		return self:SafeRequireTimed(inst, timeout)
 	end
 
-	function Bridge:GetSharedData(relPath: string): any
-		local root = resolveChildBounded(ReplicatedStorage, "Shared", "RS/Shared", 1.2)
-		local cur: Instance? = resolveChildBounded(root, "Data", "RS/Shared/Data", 0.8)
+	function Bridge:GetSharedData(relPath: string, allowWait: boolean?, timeoutSec: number?): any
+		local root = resolveChildBounded(ReplicatedStorage, "Shared", "RS/Shared", 0.5, allowWait)
+		local cur: Instance? = resolveChildBounded(root, "Data", "RS/Shared/Data", 0.4, allowWait)
 		if not cur then
 			return nil
 		end
 		local walkKey = "RS/Shared/Data"
 		for _, part in ipairs(string.split(relPath, "/")) do
 			walkKey = walkKey .. "/" .. part
-			cur = resolveChildBounded(cur, part, walkKey, 0.35)
+			cur = resolveChildBounded(cur, part, walkKey, 0.3, allowWait)
 			if not cur then
 				return nil
 			end
 		end
-		return self:SafeRequire(cur)
+		return self:SafeRequire(cur, timeoutSec)
 	end
 
-	function Bridge:GetNetwork(name: string): any
-		local shared = resolveChildBounded(ReplicatedStorage, "Shared", "RS/Shared", 1.2)
-		local net = resolveChildBounded(shared, "Network", "RS/Shared/Network", 0.8)
-		local target = resolveChildBounded(net, name, "RS/Shared/Network/" .. name, 0.35)
-		return self:SafeRequire(target)
+	function Bridge:GetNetwork(name: string, allowWait: boolean?, timeoutSec: number?): any
+		local shared = resolveChildBounded(ReplicatedStorage, "Shared", "RS/Shared", 0.5, allowWait)
+		local net = resolveChildBounded(shared, "Network", "RS/Shared/Network", 0.4, allowWait)
+		local target = resolveChildBounded(net, name, "RS/Shared/Network/" .. name, 0.3, allowWait)
+		return self:SafeRequire(target, timeoutSec)
 	end
 
 	function Bridge:GetController(relPath: string, isPlaceClient: boolean?): any
-		local baseName = isPlaceClient and "PlaceClient" or "Client"
-		local base = resolveChildBounded(ReplicatedStorage, baseName, "RS/" .. baseName, 1.0)
-		local cur: Instance? = resolveChildBounded(base, "Features", "RS/" .. baseName .. "/Features", 0.6)
-		if not cur then
-			return nil
-		end
-		local walkKey = "RS/" .. baseName .. "/Features"
-		for _, part in ipairs(string.split(relPath, "/")) do
-			walkKey = walkKey .. "/" .. part
-			cur = resolveChildBounded(cur, part, walkKey, 0.25)
-			if not cur then
-				return nil
-			end
-		end
-		return self:SafeRequire(cur)
+		return self:GetCachedController(relPath, isPlaceClient)
 	end
 
-	function Bridge:GetClientBridge(name: string): any
+	function Bridge:TryRequireControllerTimed(relPath: string, isPlaceClient: boolean?, timeoutSec: number?): any
+		local inst = findFeatureModule(relPath, isPlaceClient)
+		if not inst then
+			return nil
+		end
+		return self:SafeRequireTimed(inst, (type(timeoutSec) == "number" and timeoutSec > 0) and timeoutSec or 0.35)
+	end
+
+	function Bridge:GetClientBridge(name: string, allowWait: boolean?, timeoutSec: number?): any
 		if bridgeCache[name] ~= nil then
 			return bridgeCache[name]
 		end
-		local pkgs = resolveChildBounded(ReplicatedStorage, "Packages", "RS/Packages", 1.2)
-		local bnInst = resolveChildBounded(pkgs, "BridgeNet", "RS/Packages/BridgeNet", 0.8)
-		local bnMod = self:SafeRequire(bnInst)
+		if uiBuildMode then
+			return nil
+		end
+		local pkgs = resolveChildBounded(ReplicatedStorage, "Packages", "RS/Packages", 0.5, allowWait)
+		local bnInst = resolveChildBounded(pkgs, "BridgeNet", "RS/Packages/BridgeNet", 0.4, allowWait)
+		local bnMod = self:SafeRequire(bnInst, timeoutSec)
 		if type(bnMod) == "table" and type(bnMod.ClientBridge) == "function" then
 			local ok, b = pcall(bnMod.ClientBridge, name)
 			if ok and b ~= nil then
@@ -3764,7 +3867,7 @@ local GameBridge = (function()
 	end
 
 	function Bridge:InitPlayerDataSync()
-		if pdSyncStarted or destroyed then
+		if pdSyncStarted or uiBuildMode or destroyed then
 			return
 		end
 		local pdBridge = self:GetClientBridge("PlayerData")
@@ -3797,8 +3900,14 @@ local GameBridge = (function()
 		end)
 	end
 
+	function Bridge:StartAsyncSync()
+		task.spawn(function()
+			self:InitPlayerDataSync()
+		end)
+	end
+
 	function Bridge:GetPlayerDataController(): any
-		return self:GetController("Data/PlayerDataController", false)
+		return self:GetCachedController("Data/PlayerDataController", false)
 	end
 
 	function Bridge:IsPlayerDataControllerLoaded(): boolean
@@ -3963,10 +4072,6 @@ local GameBridge = (function()
 		end
 		table.clear(playerDataCallbacks)
 	end
-
-	task.spawn(function()
-		Bridge:InitPlayerDataSync()
-	end)
 
 	return Bridge
 end)()
@@ -4420,32 +4525,50 @@ local LobbyQueue = (function()
 		return "Unknown"
 	end
 
-	function QueueMod:OpenModesUI(): (boolean, string)
+	local function invokeModesFolder(fnNames: { string }, useTimedFallback: boolean, ...): (boolean, string?)
 		local client = ReplicatedStorage:FindFirstChild("Client")
 		local features = client and client:FindFirstChild("Features")
 		local modesDir = features and features:FindFirstChild("Modes")
-		if modesDir then
-			for _, child in ipairs(modesDir:GetChildren()) do
-				if child:IsA("ModuleScript") then
-					local mod = GameBridge:SafeRequire(child)
-					if type(mod) == "table" then
-						for _, fnName in ipairs({ "Open", "Show", "Toggle", "OpenMenu" }) do
-							if type(mod[fnName]) == "function" then
-								local ok = pcall(function()
-									mod[fnName](mod)
-								end)
-								if ok then
-									return true, "Opened Modes Menu"
-								end
+		if not modesDir then
+			return false, nil
+		end
+		local extraArgs = table.pack(...)
+		for _, child in ipairs(modesDir:GetChildren()) do
+			if child:IsA("ModuleScript") then
+				local mod = useTimedFallback and GameBridge:SafeRequire(child, 0.25) or GameBridge:GetCachedModule(child)
+				if type(mod) == "table" then
+					for _, fnName in ipairs(fnNames) do
+						if type(mod[fnName]) == "function" then
+							local ok = pcall(function()
+								mod[fnName](mod, table.unpack(extraArgs, 1, extraArgs.n))
+							end)
+							if ok then
+								return true, fnName
 							end
 						end
 					end
 				end
 			end
 		end
+		return false, nil
+	end
+
+	function QueueMod:BindListeners()
+		bindListeners()
+	end
+
+	function QueueMod:OpenModesUI(): (boolean, string)
+		local okCached = invokeModesFolder({ "Open", "Show", "Toggle", "OpenMenu" }, false)
+		if okCached then
+			return true, "Opened Modes Menu"
+		end
 		local okGui, guiName = GameBridge:EnablePlayerGuiFallback({ "Modes", "Gamemodes", "ModeSelect", "GameModes" })
 		if okGui then
 			return true, "Opened Modes UI (" .. tostring(guiName) .. ")"
+		end
+		local okTimed = invokeModesFolder({ "Open", "Show", "Toggle", "OpenMenu" }, true)
+		if okTimed then
+			return true, "Opened Modes Menu"
 		end
 		return false, "Modes UI not initialized in this place"
 	end
@@ -4467,31 +4590,7 @@ local LobbyQueue = (function()
 			end
 		end
 
-		-- Check Client.Features.Modes controller methods first
-		local client = ReplicatedStorage:FindFirstChild("Client")
-		local features = client and client:FindFirstChild("Features")
-		local modesDir = features and features:FindFirstChild("Modes")
-		if modesDir then
-			for _, child in ipairs(modesDir:GetChildren()) do
-				if child:IsA("ModuleScript") then
-					local mod = GameBridge:SafeRequire(child)
-					if type(mod) == "table" then
-						for _, fnName in ipairs({ "Switch", "Teleport", "Travel", "Join", "SelectMode" }) do
-							if type(mod[fnName]) == "function" then
-								local ok = pcall(function()
-									mod[fnName](mod, modeId, destPlace)
-								end)
-								if ok then
-									return true, "Requested mode switch -> " .. destPlace
-								end
-							end
-						end
-					end
-				end
-			end
-		end
-
-		-- Fire Gamemodes ClientBridge / Network if present
+		-- Fire Gamemodes Network / ClientBridge first (non-blocking)
 		local gmNet = GameBridge:GetNetwork("Gamemodes")
 		if type(gmNet) == "table" then
 			for _, pktName in ipairs({ "Travel", "Switch", "Join", "Teleport", "Select" }) do
@@ -4507,14 +4606,25 @@ local LobbyQueue = (function()
 			end
 		end
 
-		local firedBridge = GameBridge:FireClientBridge("Gamemodes", {
-			Type = "Travel",
-			Id = modeId,
-			Mode = modeId,
-			Destination = destPlace,
-		})
-		if firedBridge then
-			return true, "Requested Gamemodes switch -> " .. destPlace
+		for _, bridgeName in ipairs({ "Gamemodes", "Modes" }) do
+			if GameBridge:FireClientBridge(bridgeName, {
+				Type = "Travel",
+				Id = modeId,
+				Mode = modeId,
+				Destination = destPlace,
+			}) then
+				return true, "Requested " .. bridgeName .. " switch -> " .. destPlace
+			end
+		end
+
+		-- Try already-cached Modes controller, then bounded timed require on click
+		local okCached = invokeModesFolder({ "Switch", "Teleport", "Travel", "Join", "SelectMode" }, false, modeId, destPlace)
+		if okCached then
+			return true, "Requested mode switch -> " .. destPlace
+		end
+		local okTimed = invokeModesFolder({ "Switch", "Teleport", "Travel", "Join", "SelectMode" }, true, modeId, destPlace)
+		if okTimed then
+			return true, "Requested mode switch -> " .. destPlace
 		end
 
 		-- Fallback for PVELobby -> Main via Driver & PVEPortal
@@ -4782,35 +4892,35 @@ local LobbyQueue = (function()
 		)
 	end
 
-	bindListeners()
-
 	task.spawn(function()
 		while running do
 			task.wait(0.85)
 			if not running then
 				break
 			end
-			bindListeners()
-			local sess = getLiveSession()
-			if config.AutoJoinPad then
-				if not sess or not isInRoster(sess) then
-					local padModel, padPart = QueueMod:GetNearestOpenPad(false)
-					if padModel and padPart then
-						local _, hrp = GameBridge:GetCharacterParts()
-						if hrp and (hrp.Position - padPart.Position).Magnitude > 14 then
-							GameBridge:TeleportTo(padPart.CFrame, 3.2)
+			if not GameBridge:IsUiBuildMode() then
+				bindListeners()
+				local sess = getLiveSession()
+				if config.AutoJoinPad then
+					if not sess or not isInRoster(sess) then
+						local padModel, padPart = QueueMod:GetNearestOpenPad(false)
+						if padModel and padPart then
+							local _, hrp = GameBridge:GetCharacterParts()
+							if hrp and (hrp.Position - padPart.Position).Magnitude > 14 then
+								GameBridge:TeleportTo(padPart.CFrame, 3.2)
+							end
 						end
 					end
 				end
-			end
-			if config.AutoConfirm and sess and sess.state == "Choosing" and isInRoster(sess) then
-				local key = tostring(sess.sessionId) .. ":" .. tostring(sess.revision)
-				if key ~= lastConfirmedKey then
-					QueueMod:ConfirmQueue(false)
+				if config.AutoConfirm and sess and sess.state == "Choosing" and isInRoster(sess) then
+					local key = tostring(sess.sessionId) .. ":" .. tostring(sess.revision)
+					if key ~= lastConfirmedKey then
+						QueueMod:ConfirmQueue(false)
+					end
 				end
-			end
-			if stateSyncCb then
-				pcall(stateSyncCb)
+				if stateSyncCb then
+					pcall(stateSyncCb)
+				end
 			end
 		end
 	end)
@@ -4921,7 +5031,7 @@ local ProgressionLoot = (function()
 	end
 
 	local function ensurePopupListener()
-		if popupBridgeConn ~= nil or not running then
+		if GameBridge:IsUiBuildMode() or popupBridgeConn ~= nil or not running then
 			return
 		end
 		pcall(function()
@@ -5259,15 +5369,19 @@ local ProgressionLoot = (function()
 		end
 	end
 
-	function ProgMod:OpenUpgradeVendorUI(): (boolean, string)
-		local pveCtrl = GameBridge:GetController("PVE/PVEProgressionController", false)
+	local function tryOpenUpgradeVendorCtrl(pveCtrl: any): boolean
 		if type(pveCtrl) == "table" and type(pveCtrl.Open) == "function" and pveCtrl.Interface ~= nil and pveCtrl.Store ~= nil then
 			local ok = pcall(function()
 				pveCtrl:Open()
 			end)
-			if ok then
-				return true, "Opened Upgrade Vendor UI"
-			end
+			return ok
+		end
+		return false
+	end
+
+	function ProgMod:OpenUpgradeVendorUI(): (boolean, string)
+		if tryOpenUpgradeVendorCtrl(GameBridge:GetCachedController("PVE/PVEProgressionController", false)) then
+			return true, "Opened Upgrade Vendor UI"
 		end
 		local prompt = GameBridge:FindScriptablePrompt({ "UpgradeVendorPrompt" })
 		if prompt then
@@ -5281,28 +5395,38 @@ local ProgressionLoot = (function()
 			self:RefreshProfile()
 			return true, "Opened Vendor UI (" .. tostring(guiName) .. ")"
 		end
+		if tryOpenUpgradeVendorCtrl(GameBridge:TryRequireControllerTimed("PVE/PVEProgressionController", false, 0.3)) then
+			return true, "Opened Upgrade Vendor UI"
+		end
 		return false, "UpgradeVendor unavailable"
 	end
 
+	local function tryOpenLootChestCtrl(progCtrl: any): boolean
+		if type(progCtrl) ~= "table" then
+			return false
+		end
+		if type(progCtrl.OpenLoot) == "function" then
+			local ok = pcall(function()
+				progCtrl:OpenLoot()
+			end)
+			if ok then
+				return true
+			end
+		end
+		if type(progCtrl.LootInterface) == "table" and type(progCtrl.LootInterface.Show) == "function" then
+			local okShow = pcall(function()
+				progCtrl.LootInterface:Show()
+			end)
+			if okShow then
+				return true
+			end
+		end
+		return false
+	end
+
 	function ProgMod:OpenLootChestUI(): (boolean, string)
-		local progCtrl = GameBridge:GetController("Progression/ProgressionController", false)
-		if type(progCtrl) == "table" then
-			if type(progCtrl.OpenLoot) == "function" then
-				local ok = pcall(function()
-					progCtrl:OpenLoot()
-				end)
-				if ok then
-					return true, "Opened Loot Chest UI"
-				end
-			end
-			if type(progCtrl.LootInterface) == "table" and type(progCtrl.LootInterface.Show) == "function" then
-				local okShow = pcall(function()
-					progCtrl.LootInterface:Show()
-				end)
-				if okShow then
-					return true, "Opened Loot Chest UI"
-				end
-			end
+		if tryOpenLootChestCtrl(GameBridge:GetCachedController("Progression/ProgressionController", false)) then
+			return true, "Opened Loot Chest UI"
 		end
 		local prompt = GameBridge:FindScriptablePrompt({ "LootChestPrompt" })
 		if prompt then
@@ -5314,6 +5438,9 @@ local ProgressionLoot = (function()
 		local okGui, guiName = GameBridge:EnablePlayerGuiFallback({ "Loot", "LootChest" })
 		if okGui then
 			return true, "Opened Loot UI (" .. tostring(guiName) .. ")"
+		end
+		if tryOpenLootChestCtrl(GameBridge:TryRequireControllerTimed("Progression/ProgressionController", false, 0.3)) then
+			return true, "Opened Loot Chest UI"
 		end
 		return false, "LootChest unavailable"
 	end
@@ -5690,13 +5817,16 @@ local ProgressionLoot = (function()
 		return ok, ok and string.format("Inserted %s into Slot %d", crateId, slotIdx) or "Failed to fire LootBoxInsert"
 	end
 
-	function ProgMod:OpenAugmentIndexUI(): (boolean, string)
-		local menu = GameBridge:GetController("PVE/AugmentIndex/Menu", false)
+	local function tryOpenAugmentIndexCtrl(menu: any): boolean
 		if type(menu) == "table" and type(menu.Open) == "function" then
-			local ok = pcall(menu.Open)
-			if ok then
-				return true, "Opened Augment Index"
-			end
+			return pcall(menu.Open) == true
+		end
+		return false
+	end
+
+	function ProgMod:OpenAugmentIndexUI(): (boolean, string)
+		if tryOpenAugmentIndexCtrl(GameBridge:GetCachedController("PVE/AugmentIndex/Menu", false)) then
+			return true, "Opened Augment Index"
 		end
 		local prompt = GameBridge:FindScriptablePrompt({ "AugmentIndexPrompt" })
 		if prompt then
@@ -5708,6 +5838,9 @@ local ProgressionLoot = (function()
 		local okGui, guiName = GameBridge:EnablePlayerGuiFallback({ "AugmentIndex" })
 		if okGui then
 			return true, "Opened Augment Index (" .. tostring(guiName) .. ")"
+		end
+		if tryOpenAugmentIndexCtrl(GameBridge:TryRequireControllerTimed("PVE/AugmentIndex/Menu", false, 0.3)) then
+			return true, "Opened Augment Index"
 		end
 		return false, "AugmentIndex unavailable"
 	end
@@ -5772,7 +5905,9 @@ local ProgressionLoot = (function()
 		)
 	end
 
-	bindListeners()
+	function ProgMod:BindListeners()
+		bindListeners()
+	end
 
 	task.spawn(function()
 		while running do
@@ -5780,56 +5915,58 @@ local ProgressionLoot = (function()
 			if not running then
 				break
 			end
-			bindListeners()
-			local now = os.clock()
-			if autoUpgradeEnabled and now - lastUpgradeAt >= 0.9 then
-				lastUpgradeAt = now
-				local prof = getCurrentProfile()
-				if not prof then
-					ProgMod:RefreshProfile()
-				else
-					local pveData = GameBridge:GetSharedData("PVE/ProgressionPVE")
-					local target: string? = selectedStat
-					local cost: number? = nil
-					if target == "ALL" then
-						target, cost = ProgMod:PickCheapestStat(prof)
-					elseif type(pveData) == "table" and type(pveData.GetUpgradeCost) == "function" and type(prof.statAllocations) == "table" then
-						local okC, c = pcall(pveData.GetUpgradeCost, target, prof.statAllocations[target] or 0)
-						if okC then
-							cost = c
+			if not GameBridge:IsUiBuildMode() then
+				bindListeners()
+				local now = os.clock()
+				if autoUpgradeEnabled and now - lastUpgradeAt >= 0.9 then
+					lastUpgradeAt = now
+					local prof = getCurrentProfile()
+					if not prof then
+						ProgMod:RefreshProfile()
+					else
+						local pveData = GameBridge:GetSharedData("PVE/ProgressionPVE")
+						local target: string? = selectedStat
+						local cost: number? = nil
+						if target == "ALL" then
+							target, cost = ProgMod:PickCheapestStat(prof)
+						elseif type(pveData) == "table" and type(pveData.GetUpgradeCost) == "function" and type(prof.statAllocations) == "table" then
+							local okC, c = pcall(pveData.GetUpgradeCost, target, prof.statAllocations[target] or 0)
+							if okC then
+								cost = c
+							end
+						end
+						if target and type(cost) == "number" and getPvECoins() >= cost then
+							ProgMod:BuyUpgrade(target)
 						end
 					end
-					if target and type(cost) == "number" and getPvECoins() >= cost then
-						ProgMod:BuyUpgrade(target)
+				end
+				if autoPickPointEnabled and not autoCratesEnabled and now - lastAutoPickAt >= 1.6 then
+					lastAutoPickAt = now
+					local _, _, _, _, pendingCount = ProgMod:GetLootSummary()
+					if pendingCount > 0 then
+						ProgMod:ClaimPendingPoints(nil, true)
 					end
 				end
-			end
-			if autoPickPointEnabled and not autoCratesEnabled and now - lastAutoPickAt >= 1.6 then
-				lastAutoPickAt = now
-				local _, _, _, _, pendingCount = ProgMod:GetLootSummary()
-				if pendingCount > 0 then
-					ProgMod:ClaimPendingPoints(nil, true)
+				if autoCratesEnabled and now - lastCrateActionAt >= 1.1 then
+					lastCrateActionAt = now
+					local readyCount, _, emptySlots, availList, pendingCount = ProgMod:GetLootSummary()
+					if pendingCount > 0 and autoPickPointEnabled then
+						ProgMod:ClaimPendingPoints(nil, true)
+					elseif readyCount > 0 and now >= openBusyUntil then
+						ProgMod:OpenNextReadyCrate(autoPickPointEnabled)
+					elseif #emptySlots > 0 and #availList > 0 then
+						ProgMod:InsertAvailableCrate()
+					end
 				end
-			end
-			if autoCratesEnabled and now - lastCrateActionAt >= 1.1 then
-				lastCrateActionAt = now
-				local readyCount, _, emptySlots, availList, pendingCount = ProgMod:GetLootSummary()
-				if pendingCount > 0 and autoPickPointEnabled then
-					ProgMod:ClaimPendingPoints(nil, true)
-				elseif readyCount > 0 and now >= openBusyUntil then
-					ProgMod:OpenNextReadyCrate(autoPickPointEnabled)
-				elseif #emptySlots > 0 and #availList > 0 then
-					ProgMod:InsertAvailableCrate()
-				end
-			end
-			if autoAugmentClaimEnabled and now - lastAugmentClaimAt >= 2.0 then
-				lastAugmentClaimAt = now
-				local augData = GameBridge:GetSharedData("PVE/AugmentIndex")
-				local idx = GameBridge:GetDataKey("PvE/AugmentIndex")
-				if type(augData) == "table" and type(augData.Claimable) == "function" and type(idx) == "table" then
-					local okC, list = pcall(augData.Claimable, idx)
-					if okC and type(list) == "table" and #list > 0 then
-						ProgMod:ClaimAllAugmentGems()
+				if autoAugmentClaimEnabled and now - lastAugmentClaimAt >= 2.0 then
+					lastAugmentClaimAt = now
+					local augData = GameBridge:GetSharedData("PVE/AugmentIndex")
+					local idx = GameBridge:GetDataKey("PvE/AugmentIndex")
+					if type(augData) == "table" and type(augData.Claimable) == "function" and type(idx) == "table" then
+						local okC, list = pcall(augData.Claimable, idx)
+						if okC and type(list) == "table" and #list > 0 then
+							ProgMod:ClaimAllAugmentGems()
+						end
 					end
 				end
 			end
@@ -5851,6 +5988,7 @@ end)()
 
 -- === MODULE: QuestsShopModule ===
 local QuestsShop = (function()
+	local Players = game:GetService("Players")
 	local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 	local QSMod = {}
@@ -6094,7 +6232,7 @@ local QuestsShop = (function()
 		if agentFolder then
 			for _, m in ipairs(agentFolder:GetDescendants()) do
 				if m:IsA("ModuleScript") then
-					local d = GameBridge:SafeRequire(m)
+					local d = GameBridge:GetCachedModule(m)
 					if type(d) == "table" and not d.Disabled and not d.ManualGive then
 						local disp = (type(d.DisplayName) == "string" and d.DisplayName ~= "") and d.DisplayName or m.Name
 						local isUnlocked = not d.PrivatePlusOnly and (not d.Unlockable or (type(unlockedAgents) == "table" and unlockedAgents[m.Name] == true))
@@ -6162,19 +6300,26 @@ local QuestsShop = (function()
 		return fired, fired and ("Sent Agent switch: " .. agentId) or "Agent bridge unavailable"
 	end
 
-	function QSMod:OpenSkillTree(agentId: string): (boolean, string)
-		local pc = GameBridge:GetController("Progression/ProgressionController", false)
+	local function tryOpenSkillTreeCtrl(pc: any, agentId: string): boolean
 		if type(pc) == "table" and type(pc.OpenTree) == "function" and pc.ProgressionInterface ~= nil then
 			local ok, res = pcall(function()
 				return pc:OpenTree(agentId)
 			end)
-			if ok and res then
-				return true, "Opened Skill Tree: " .. agentId
-			end
+			return ok and res == true
+		end
+		return false
+	end
+
+	function QSMod:OpenSkillTree(agentId: string): (boolean, string)
+		if tryOpenSkillTreeCtrl(GameBridge:GetCachedController("Progression/ProgressionController", false), agentId) then
+			return true, "Opened Skill Tree: " .. agentId
 		end
 		local okGui, guiName = GameBridge:EnablePlayerGuiFallback({ "Progression", "SkillTree" })
 		if okGui then
 			return true, "Opened Skill Tree UI (" .. tostring(guiName) .. ")"
+		end
+		if tryOpenSkillTreeCtrl(GameBridge:TryRequireControllerTimed("Progression/ProgressionController", false, 0.3), agentId) then
+			return true, "Opened Skill Tree: " .. agentId
 		end
 		return false, "Skill Tree unavailable for " .. tostring(agentId)
 	end
@@ -6219,13 +6364,16 @@ local QuestsShop = (function()
 		return ok, ok and ("Purchased request sent: " .. tostring(itemId)) or tostring(err)
 	end
 
-	function QSMod:OpenShopUI(): (boolean, string)
-		local itemShop = GameBridge:GetController("Item/Shop", false)
+	local function tryOpenItemShopCtrl(itemShop: any): boolean
 		if type(itemShop) == "table" and type(itemShop.Open) == "function" and GameBridge:IsPlayerDataControllerLoaded() then
-			local ok = pcall(itemShop.Open)
-			if ok then
-				return true, "Opened Item Shop UI"
-			end
+			return pcall(itemShop.Open) == true
+		end
+		return false
+	end
+
+	function QSMod:OpenShopUI(): (boolean, string)
+		if tryOpenItemShopCtrl(GameBridge:GetCachedController("Item/Shop", false)) then
+			return true, "Opened Item Shop UI"
 		end
 		local okGui, guiName = GameBridge:EnablePlayerGuiFallback({ "ItemShop" })
 		if okGui then
@@ -6238,54 +6386,73 @@ local QuestsShop = (function()
 				return true, msgP
 			end
 		end
+		if GameBridge:IsPlayerDataControllerLoaded() and tryOpenItemShopCtrl(GameBridge:TryRequireControllerTimed("Item/Shop", false, 0.3)) then
+			return true, "Opened Item Shop UI"
+		end
 		return false, "Item Shop UI not initialized yet (step near Jova NPC)"
 	end
 
+	local function tryOpenGemShopCtrl(sc: any): boolean
+		if type(sc) ~= "table" then
+			return false
+		end
+		if type(sc.OpenShop) == "function" then
+			local ok = pcall(function()
+				sc:OpenShop("Shop")
+			end)
+			if ok then
+				return true
+			end
+		end
+		if type(sc.ShopInterface) == "table" and type(sc.ShopInterface.Show) == "function" then
+			if type(sc.ShopStore) == "table" and type(sc.ShopStore.SetState) == "function" then
+				pcall(function()
+					sc.ShopStore:SetState({ displayMode = "Shop" })
+				end)
+			end
+			local okShow = pcall(function()
+				sc.ShopInterface:Show()
+			end)
+			if okShow then
+				return true
+			end
+		end
+		return false
+	end
+
 	function QSMod:OpenGemShopUI(): (boolean, string)
-		local sc = GameBridge:GetController("Popups/ShopController", false)
-		if type(sc) == "table" then
-			if type(sc.OpenShop) == "function" then
-				local ok = pcall(function()
-					sc:OpenShop("Shop")
-				end)
-				if ok then
-					return true, "Opened Gem & Gacha Shop"
-				end
-			end
-			if type(sc.ShopInterface) == "table" and type(sc.ShopInterface.Show) == "function" then
-				if type(sc.ShopStore) == "table" and type(sc.ShopStore.SetState) == "function" then
-					pcall(function()
-						sc.ShopStore:SetState({ displayMode = "Shop" })
-					end)
-				end
-				local okShow = pcall(function()
-					sc.ShopInterface:Show()
-				end)
-				if okShow then
-					return true, "Opened Gem & Gacha Shop"
-				end
-			end
+		if tryOpenGemShopCtrl(GameBridge:GetCachedController("Popups/ShopController", false)) then
+			return true, "Opened Gem & Gacha Shop"
 		end
 		local okGui, guiName = GameBridge:EnablePlayerGuiFallback({ "Shop" })
 		if okGui then
 			return true, "Opened Shop UI (" .. tostring(guiName) .. ")"
 		end
+		if tryOpenGemShopCtrl(GameBridge:TryRequireControllerTimed("Popups/ShopController", false, 0.3)) then
+			return true, "Opened Gem & Gacha Shop"
+		end
 		return false, "Gem Shop UI not initialized"
 	end
 
-	function QSMod:OpenCodesUI(): (boolean, string)
-		local pc = GameBridge:GetController("Popups/PopupController", false)
+	local function tryOpenCodesCtrl(pc: any): boolean
 		if type(pc) == "table" and type(pc.CodeInterface) == "table" and type(pc.CodeInterface.Show) == "function" then
-			local ok = pcall(function()
+			return pcall(function()
 				pc.CodeInterface:Show()
-			end)
-			if ok then
-				return true, "Opened Codes UI"
-			end
+			end) == true
+		end
+		return false
+	end
+
+	function QSMod:OpenCodesUI(): (boolean, string)
+		if tryOpenCodesCtrl(GameBridge:GetCachedController("Popups/PopupController", false)) then
+			return true, "Opened Codes UI"
 		end
 		local okGui, guiName = GameBridge:EnablePlayerGuiFallback({ "Code", "Codes" })
 		if okGui then
 			return true, "Opened Codes UI (" .. tostring(guiName) .. ")"
+		end
+		if tryOpenCodesCtrl(GameBridge:TryRequireControllerTimed("Popups/PopupController", false, 0.3)) then
+			return true, "Opened Codes UI"
 		end
 		return false, "Codes UI not initialized"
 	end
@@ -6304,11 +6471,14 @@ local QuestsShop = (function()
 
 	function QSMod:GetStatusText(): string
 		local avail, active, claimable, paused = self:GetQuestCounts()
+		local lp = Players.LocalPlayer
+		local ac = GameBridge:GetCachedController("Agent/AgentController", false)
+		local acAgent = (type(ac) == "table" and type(ac.CurrentAgent) == "string" and ac.CurrentAgent ~= "") and ac.CurrentAgent or nil
 		local curAgent = GameBridge:GetDataKey("Agent")
-		if type(curAgent) ~= "string" or curAgent == "" then
-			local ac = GameBridge:GetController("Agent/AgentController", false)
-			curAgent = (type(ac) == "table" and type(ac.CurrentAgent) == "string" and ac.CurrentAgent ~= "") and ac.CurrentAgent or "Unknown"
-		end
+			or acAgent
+			or (lp and lp:GetAttribute("Agent"))
+			or (lp and lp.Character and lp.Character:GetAttribute("Agent"))
+			or "Unknown"
 		local gems = GameBridge:GetDataKey("Gems")
 		return string.format(
 			"Current Agent: %s | Gems: %d\nQuests — Claimable: %d | Active: %d | Available: %d | Paused: %d\nAuto Quests: %s",
@@ -6322,7 +6492,9 @@ local QuestsShop = (function()
 		)
 	end
 
-	bindListeners()
+	function QSMod:BindListeners()
+		bindListeners()
+	end
 
 	task.spawn(function()
 		while running do
@@ -6330,12 +6502,14 @@ local QuestsShop = (function()
 			if not running then
 				break
 			end
-			bindListeners()
-			if autoQuestsEnabled and os.clock() - lastQuestScanAt >= 1.5 then
-				lastQuestScanAt = os.clock()
-				local avail, _, claimable, paused = QSMod:GetQuestCounts()
-				if avail > 0 or claimable > 0 or paused > 0 then
-					QSMod:AcceptAndClaimAllQuests(true)
+			if not GameBridge:IsUiBuildMode() then
+				bindListeners()
+				if autoQuestsEnabled and os.clock() - lastQuestScanAt >= 1.5 then
+					lastQuestScanAt = os.clock()
+					local avail, _, claimable, paused = QSMod:GetQuestCounts()
+					if avail > 0 or claimable > 0 or paused > 0 then
+						QSMod:AcceptAndClaimAllQuests(true)
+					end
 				end
 			end
 		end
@@ -7292,12 +7466,18 @@ local function copyMapInto(dst: { [string]: string }, src: { [string]: string }?
 	end
 end
 
-local function buildTabSafe(tabName: string, builder: (any) -> ())
-	local Tab = Window:CreateTab(tabName)
+local function buildTabSafe(Tab: any, tabName: string, builder: (any) -> ())
 	local okTab, errTab = xpcall(function()
 		builder(Tab)
 	end, function(err)
-		return debug.traceback(tostring(err), 2)
+		local dbgTb = (type(debug) == "table" and type(debug.traceback) == "function") and debug.traceback or nil
+		if dbgTb then
+			local okDbg, tb = pcall(dbgTb, tostring(err), 2)
+			if okDbg and tb then
+				return tb
+			end
+		end
+		return tostring(err)
 	end)
 	if not okTab then
 		warn("[ZeroSnowHub] Tab build error (" .. tabName .. "): " .. tostring(errTab))
@@ -7311,10 +7491,19 @@ local function buildTabSafe(tabName: string, builder: (any) -> ())
 	end
 end
 
+-- Pre-create all 5 tabs & sidebar buttons before building any tab content
+local tabPVELobby = Window:CreateTab("PVE Lobby")
+local tabUpgrades = Window:CreateTab("Upgrades & Loot")
+local tabQuests = Window:CreateTab("Quests & Shop")
+local tabMove = Window:CreateTab("Teleports & Move")
+local tabSettings = Window:CreateTab("Settings")
+
+GameBridge:SetUiBuildMode(true)
+
 --====================================================
 -- TAB 1: PVE LOBBY
 --====================================================
-buildTabSafe("PVE Lobby", function(Tab)
+buildTabSafe(tabPVELobby, "PVE Lobby", function(Tab)
 	queueStatusPara = Tab:CreateParagraph({
 		Title = "PVE Queue & Lobby Status",
 		Content = LobbyQueue:GetStatusText(),
@@ -7624,7 +7813,7 @@ end)
 --====================================================
 -- TAB 2: UPGRADES & LOOT
 --====================================================
-buildTabSafe("Upgrades & Loot", function(Tab)
+buildTabSafe(tabUpgrades, "Upgrades & Loot", function(Tab)
 	progStatusPara = Tab:CreateParagraph({
 		Title = "Progression & Loot Telemetry",
 		Content = ProgressionLoot:GetStatusText(),
@@ -7851,7 +8040,7 @@ end)
 --====================================================
 -- TAB 3: QUESTS & SHOP
 --====================================================
-buildTabSafe("Quests & Shop", function(Tab)
+buildTabSafe(tabQuests, "Quests & Shop", function(Tab)
 	questStatusPara = Tab:CreateParagraph({
 		Title = "Quests & Agent Status",
 		Content = QuestsShop:GetStatusText(),
@@ -8006,7 +8195,7 @@ end)
 --====================================================
 -- TAB 4: TELEPORTS & MOVE
 --====================================================
-buildTabSafe("Teleports & Move", function(Tab)
+buildTabSafe(tabMove, "Teleports & Move", function(Tab)
 	moveStatusPara = Tab:CreateParagraph({
 		Title = "Position & Movement Telemetry",
 		Content = MoveTP:GetStatusText(),
@@ -8500,7 +8689,7 @@ end
 --====================================================
 local unloadAll: () -> ()
 
-buildTabSafe("Settings", function(Tab)
+buildTabSafe(tabSettings, "Settings", function(Tab)
 	Tab:CreateSection("Hub Settings")
 
 	uiControls.AntiAfkToggle = Tab:CreateToggle({
@@ -8605,6 +8794,98 @@ buildTabSafe("Settings", function(Tab)
 		},
 	})
 end)
+
+GameBridge:SetUiBuildMode(false)
+
+--====================================================
+-- ASYNC PRELOAD & HYDRATION (WATCHDOG-GUARDED)
+--====================================================
+local function preloadAndHydrateAsync()
+	if not monitorActive then
+		return
+	end
+	GameBridge:SetUiBuildMode(false)
+
+	pcall(function()
+		local ReplicatedStorage = game:GetService("ReplicatedStorage")
+		local pkgs = ReplicatedStorage:FindFirstChild("Packages") or ReplicatedStorage:WaitForChild("Packages", 0.5)
+		local bnInst = pkgs and (pkgs:FindFirstChild("BridgeNet") or pkgs:WaitForChild("BridgeNet", 0.4))
+		if bnInst then
+			GameBridge:SafeRequireTimed(bnInst, 0.4)
+		end
+		GameBridge:InitPlayerDataSync()
+	end)
+
+	local netNames = { "PVEQueue", "PVEPortal", "PVERun", "PVEProgression", "Quests", "ItemShop", "Gamemodes" }
+	for _, netName in ipairs(netNames) do
+		if not monitorActive then
+			return
+		end
+		pcall(function()
+			GameBridge:GetNetwork(netName, true, 0.4)
+		end)
+	end
+	pcall(function() LobbyQueue:BindListeners() end)
+	pcall(function() ProgressionLoot:BindListeners() end)
+	pcall(function() QuestsShop:BindListeners() end)
+
+	local sharedPaths = {
+		"Modes",
+		"PVE/QueueDefinitions",
+		"PVE/Difficulties",
+		"PVE/Mutators",
+		"PVE/Hardcore",
+		"PVE/ProgressionPVE",
+		"PVE/AugmentIndex",
+		"Progression/LootSlots",
+		"Progression/LootItems",
+		"Progression/LootData",
+		"Quests/States",
+		"ItemData",
+	}
+	for _, relPath in ipairs(sharedPaths) do
+		if not monitorActive then
+			return
+		end
+		pcall(function()
+			GameBridge:GetSharedData(relPath, true, 0.4)
+		end)
+	end
+
+	pcall(function()
+		local ReplicatedStorage = game:GetService("ReplicatedStorage")
+		local shared = ReplicatedStorage:FindFirstChild("Shared") or ReplicatedStorage:WaitForChild("Shared", 0.4)
+		local data = shared and (shared:FindFirstChild("Data") or shared:WaitForChild("Data", 0.4))
+		local agentFolder = data and (data:FindFirstChild("Agent") or data:WaitForChild("Agent", 0.4))
+		if agentFolder then
+			local deadline = os.clock() + 4.0
+			for i, m in ipairs(agentFolder:GetDescendants()) do
+				if not monitorActive or os.clock() > deadline then
+					break
+				end
+				if m:IsA("ModuleScript") then
+					GameBridge:SafeRequireTimed(m, 0.4)
+					if i % 6 == 0 then
+						task.wait()
+					end
+				end
+			end
+		end
+	end)
+
+	if monitorActive then
+		pcall(function()
+			GameBridge:GetSharedData("Progression/ProgressionAgents", true, 0.4)
+		end)
+	end
+
+	if monitorActive then
+		refreshDeferredCatalogs()
+		refreshActiveTabStatus(Window:GetActiveTabName())
+	end
+end
+
+task.spawn(preloadAndHydrateAsync)
 
 --====================================================
 -- LIFECYCLE & STATUS MONITOR (1.5s)
