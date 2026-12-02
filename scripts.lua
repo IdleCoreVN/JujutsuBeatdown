@@ -4198,21 +4198,31 @@ end)()
 
 -- === MODULE: ProgressionLootModule ===
 local ProgressionLoot = (function()
+	local Players = game:GetService("Players")
 	local Workspace = game:GetService("Workspace")
 
 	local ProgMod = {}
 	local notifyCb: ((string, string, Color3?, number?) -> ())? = nil
 	local running = true
 	local listenersBound = false
+	local popupBridgeConn: any = nil
 
 	local cachedProfile: any = nil
+	local cachedLootSlots: { [number]: any } = {}
+	local cachedAvailLoot: any = nil
 	local selectedStat = "ALL"
 	local autoUpgradeEnabled = false
 	local autoCratesEnabled = false
+	local autoPickPointEnabled = true
 	local autoAugmentClaimEnabled = false
 	local lastUpgradeAt = 0
 	local lastCrateActionAt = 0
+	local lastAutoPickAt = 0
 	local lastAugmentClaimAt = 0
+	local openBusyUntil = 0
+	local openInFlightAt: { [number]: number } = {}
+	local pickInFlightAt: { [number]: number } = {}
+	local manualOpenSeqRunning = false
 
 	local function getStatOrder(): { string }
 		local pveData = GameBridge:GetSharedData("PVE/ProgressionPVE")
@@ -4259,6 +4269,65 @@ local ProgressionLoot = (function()
 		return type(g) == "number" and g or 0
 	end
 
+	local function firePopup(payload: any): boolean
+		local progCtrl = GameBridge:GetController("Progression/ProgressionController", false)
+		if progCtrl and progCtrl.Bridge and type(progCtrl.Bridge.Fire) == "function" then
+			local ok = pcall(function()
+				progCtrl.Bridge:Fire(payload)
+			end)
+			if ok then
+				return true
+			end
+		end
+		return GameBridge:FireClientBridge("Popup", payload)
+	end
+
+	local function ensurePopupListener()
+		if popupBridgeConn ~= nil or not running then
+			return
+		end
+		pcall(function()
+			local progCtrl = GameBridge:GetController("Progression/ProgressionController", false)
+			local bridge = (progCtrl and progCtrl.Bridge) or GameBridge:GetClientBridge("Popup")
+			if bridge and type(bridge.Connect) == "function" then
+				popupBridgeConn = bridge:Connect(function(pkt)
+					if not running or type(pkt) ~= "table" then
+						return
+					end
+					if pkt.Type == "LootProgressionResult" then
+						openBusyUntil = 0
+						if type(pkt.LootSlots) == "table" then
+							for i = 1, 4 do
+								cachedLootSlots[i] = pkt.LootSlots["Slot" .. tostring(i)] or pkt.LootSlots[i]
+							end
+						end
+						if type(pkt.AvailableLoot) == "table" then
+							cachedAvailLoot = pkt.AvailableLoot
+						end
+						if pkt.OpenedSlot ~= nil then
+							openInFlightAt[pkt.OpenedSlot] = nil
+						end
+						if pkt.PickedSlot ~= nil then
+							pickInFlightAt[pkt.PickedSlot] = nil
+							openInFlightAt[pkt.PickedSlot] = nil
+						end
+						if pkt.Success and pkt.OpenedSlot ~= nil and type(pkt.Reward) == "table" then
+							local bonus = pkt.Reward.Bonus
+							if type(bonus) == "table" and bonus.Pick == true and autoPickPointEnabled then
+								local pickSlot = pkt.OpenedSlot
+								task.delay(0.12, function()
+									if running and autoPickPointEnabled then
+										ProgMod:ClaimPendingPoints(pickSlot, true)
+									end
+								end)
+							end
+						end
+					end
+				end)
+			end
+		end)
+	end
+
 	local function bindListeners()
 		if listenersBound then
 			return
@@ -4277,6 +4346,7 @@ local ProgressionLoot = (function()
 				pcall(net.RequestProfile.send)
 			end
 		end)
+		ensurePopupListener()
 	end
 
 	function ProgMod:SetNotifyCallback(cb)
@@ -4299,8 +4369,49 @@ local ProgressionLoot = (function()
 		autoCratesEnabled = enabled == true
 	end
 
+	function ProgMod:SetAutoPickPoint(enabled: boolean)
+		autoPickPointEnabled = enabled == true
+	end
+
 	function ProgMod:SetAutoAugmentClaim(enabled: boolean)
 		autoAugmentClaimEnabled = enabled == true
+	end
+
+	function ProgMod:GetCurrentPointAgent(): (string?, boolean)
+		local lp = Players.LocalPlayer
+		local ac = GameBridge:GetController("Agent/AgentController", false)
+		local rawAgent = GameBridge:GetDataKey("Agent")
+			or (ac and ac.CurrentAgent)
+			or (lp and lp:GetAttribute("Agent"))
+			or (lp and lp.Character and lp.Character:GetAttribute("Agent"))
+
+		local progAgents = GameBridge:GetSharedData("Progression/ProgressionAgents")
+		local validList: any = nil
+		if progAgents and type(progAgents.List) == "function" then
+			local okL, resL = pcall(progAgents.List)
+			if okL and type(resL) == "table" and #resL > 0 then
+				validList = resL
+			end
+		end
+
+		if type(rawAgent) == "string" and rawAgent ~= "" then
+			if not validList or (progAgents and type(progAgents.IsValid) == "function" and progAgents.IsValid(rawAgent)) then
+				return rawAgent, false
+			end
+			for _, item in ipairs(validList) do
+				if item and item.Name == rawAgent then
+					return rawAgent, false
+				end
+			end
+			if validList[1] and type(validList[1].Name) == "string" then
+				return validList[1].Name, true
+			end
+		end
+
+		if validList and validList[1] and type(validList[1].Name) == "string" then
+			return validList[1].Name, true
+		end
+		return "Gojo", true
 	end
 
 	function ProgMod:GetStatOptions(): ({ string }, { [string]: string })
@@ -4421,76 +4532,283 @@ local ProgressionLoot = (function()
 		return false, "LootChest unavailable"
 	end
 
-	function ProgMod:GetLootSummary(): (number, number, { number }, { { Id: string, Count: number } })
-		local lootBoxes = GameBridge:GetDataKey("LootBoxes")
-		if type(lootBoxes) ~= "table" then
-			return 0, 2, {}, {}
+	local function getLootSnapshot()
+		local progCtrl = GameBridge:GetController("Progression/ProgressionController", false)
+		local storeState: any = nil
+		if progCtrl and progCtrl.LootStore then
+			local okSt, st = pcall(function()
+				return progCtrl.LootStore:GetState()
+			end)
+			if okSt and type(st) == "table" then
+				storeState = st
+			end
 		end
+
+		local lootBoxes = GameBridge:GetDataKey("LootBoxes")
 		local lootSlotsMod = GameBridge:GetSharedData("Progression/LootSlots")
 		local bonusSlots = GameBridge:GetDataKey("BonusLootSlots") or 0
-		local unlocked = (lootSlotsMod and lootSlotsMod.Unlocked(bonusSlots)) or math.clamp(2 + (tonumber(bonusSlots) or 0), 2, 4)
+		local unlockedVal: number? = nil
+		if lootSlotsMod and type(lootSlotsMod.Unlocked) == "function" then
+			local okU, resU = pcall(lootSlotsMod.Unlocked, bonusSlots)
+			if okU and type(resU) == "number" then
+				unlockedVal = resU
+			end
+		end
+		local unlocked = unlockedVal
+			or (storeState and tonumber(storeState.unlockedSlots))
+			or math.clamp(2 + (tonumber(bonusSlots) or 0), 2, 4)
 
-		local rawSlots = lootBoxes.LootSlots or {}
+		local pdSlots = (type(lootBoxes) == "table" and type(lootBoxes.LootSlots) == "table") and lootBoxes.LootSlots or nil
+		local storeSlots = (storeState and type(storeState.lootSlots) == "table") and storeState.lootSlots or nil
+
 		local emptySlots: { number } = {}
-		local readyCount = 0
+		local readyOpenSlots: { number } = {}
+		local pendingPickSlots: { number } = {}
 		local nowServer = math.floor(Workspace:GetServerTimeNow())
 
 		for i = 1, unlocked do
-			local slotData = rawSlots["Slot" .. tostring(i)] or rawSlots[i]
+			local slotData: any = nil
+			if pdSlots then
+				slotData = pdSlots["Slot" .. tostring(i)] or pdSlots[i]
+			end
+			if not slotData and storeSlots then
+				slotData = storeSlots[i] or storeSlots["Slot" .. tostring(i)]
+			elseif pdSlots and storeSlots and type(storeSlots[i]) == "table" then
+				-- Merge runtime PointsPending flag if LootStore refreshed before PlayerData
+				if storeSlots[i].PointsPending == true and type(slotData) == "table" and slotData.PointsPending == nil then
+					slotData.PointsPending = true
+				end
+			end
+			if not slotData and type(cachedLootSlots[i]) == "table" and (pdSlots == nil and storeSlots == nil) then
+				slotData = cachedLootSlots[i]
+			end
+
 			if type(slotData) ~= "table" or type(slotData.Id) ~= "string" then
 				table.insert(emptySlots, i)
+			elseif slotData.PointsPending == true then
+				table.insert(pendingPickSlots, i)
 			else
 				local readyAt = tonumber(slotData.ReadyAt) or 0
 				if slotData.Ready == true or readyAt <= nowServer then
-					readyCount += 1
+					table.insert(readyOpenSlots, i)
 				end
 			end
 		end
 
 		local availList: { { Id: string, Count: number } } = {}
-		local availTotal = 0
-		if type(lootBoxes.AvailableLoot) == "table" then
-			for id, cnt in pairs(lootBoxes.AvailableLoot) do
-				local n = math.floor(tonumber(cnt) or 0)
-				if n > 0 then
-					availTotal += n
-					table.insert(availList, { Id = tostring(id), Count = n })
-				end
-			end
-		end
-		return readyCount, unlocked, emptySlots, availList
-	end
-
-	function ProgMod:OpenAllReadyCrates(): (boolean, string)
-		local lootBoxes = GameBridge:GetDataKey("LootBoxes")
-		if type(lootBoxes) ~= "table" then
-			return false, "PlayerData LootBoxes not loaded"
-		end
-		local lootSlotsMod = GameBridge:GetSharedData("Progression/LootSlots")
-		local unlocked = (lootSlotsMod and lootSlotsMod.Unlocked(GameBridge:GetDataKey("BonusLootSlots"))) or 2
-		local rawSlots = lootBoxes.LootSlots or {}
-		local nowServer = math.floor(Workspace:GetServerTimeNow())
-		local opened = 0
-
-		for i = 1, unlocked do
-			local slotData = rawSlots["Slot" .. tostring(i)] or rawSlots[i]
-			if type(slotData) == "table" and type(slotData.Id) == "string" then
-				local readyAt = tonumber(slotData.ReadyAt) or 0
-				if slotData.Ready == true or readyAt <= nowServer then
-					if GameBridge:FireClientBridge("Popup", { Type = "LootBoxOpen", Slot = i }) then
-						opened += 1
+		local rawAvail = (type(lootBoxes) == "table" and type(lootBoxes.AvailableLoot) == "table" and lootBoxes.AvailableLoot)
+			or (storeState and type(storeState.availableLoot) == "table" and storeState.availableLoot)
+			or (type(cachedAvailLoot) == "table" and cachedAvailLoot)
+		if type(rawAvail) == "table" then
+			for k, v in pairs(rawAvail) do
+				if type(v) == "table" and type(v.Id) == "string" then
+					local n = math.floor(tonumber(v.Count or v.Amount or v.Quantity) or 1)
+					if n > 0 then
+						table.insert(availList, { Id = v.Id, Count = n })
+					end
+				elseif type(k) == "string" then
+					local n = math.floor(tonumber(v) or 0)
+					if n > 0 then
+						table.insert(availList, { Id = k, Count = n })
 					end
 				end
 			end
 		end
-		if opened > 0 then
-			return true, string.format("Opened %d ready crate(s)", opened)
+
+		return readyOpenSlots, pendingPickSlots, unlocked, emptySlots, availList, storeState
+	end
+
+	function ProgMod:GetLootSummary(): (number, number, { number }, { { Id: string, Count: number } }, number)
+		local readyOpenSlots, pendingPickSlots, unlocked, emptySlots, availList = getLootSnapshot()
+		return #readyOpenSlots, unlocked, emptySlots, availList, #pendingPickSlots
+	end
+
+	function ProgMod:ClaimPendingPoints(slotOnly: number?, silent: boolean?): (boolean, string)
+		ensurePopupListener()
+		local targetAgent, isFallback = self:GetCurrentPointAgent()
+		if not targetAgent or targetAgent == "" then
+			return false, "Could not resolve current Character"
+		end
+
+		local _, pendingPickSlots, _, _, _, storeState = getLootSnapshot()
+		local targetSlots: { number } = {}
+		if type(slotOnly) == "number" then
+			table.insert(targetSlots, slotOnly)
+		else
+			for _, s in ipairs(pendingPickSlots) do
+				table.insert(targetSlots, s)
+			end
+		end
+
+		if #targetSlots == 0 then
+			return false, "No pending Points waiting in Loot"
+		end
+
+		local now = os.clock()
+		local claimed = 0
+		for _, slotIdx in ipairs(targetSlots) do
+			if now - (pickInFlightAt[slotIdx] or 0) >= 1.5 then
+				pickInFlightAt[slotIdx] = now
+				local sent = false
+				if storeState and storeState.revealOpen and type(storeState.givePick) == "function" then
+					pcall(function()
+						if type(storeState.selectPick) == "function" then
+							storeState.selectPick(slotIdx, targetAgent)
+						end
+						storeState.givePick(slotIdx)
+						sent = true
+					end)
+				end
+				if not sent then
+					sent = firePopup({
+						Type = "LootBoxPickAgent",
+						Slot = slotIdx,
+						Agent = targetAgent,
+					})
+				end
+				if sent then
+					claimed += 1
+				else
+					pickInFlightAt[slotIdx] = nil
+				end
+			end
+		end
+
+		if claimed > 0 then
+			local tag = isFallback and (targetAgent .. " [Fallback]") or targetAgent
+			if not silent and notifyCb then
+				notifyCb("Point Auto-Pick", string.format("Picked %s for %d pending slot(s)", tag, claimed), Color3.fromRGB(52, 211, 153), 2.5)
+			end
+			return true, string.format("Sent Point to %s (%d slot)", tag, claimed)
+		end
+		return false, "Point pick already in flight"
+	end
+
+	function ProgMod:OpenNextReadyCrate(allowAutoPick: boolean?): (boolean, string)
+		ensurePopupListener()
+		local readyOpenSlots, pendingPickSlots = getLootSnapshot()
+		local doPick = (allowAutoPick == true) or autoPickPointEnabled
+
+		local claimedCount = 0
+		if #pendingPickSlots > 0 and doPick then
+			local okClaim = self:ClaimPendingPoints(nil, true)
+			if okClaim then
+				claimedCount = #pendingPickSlots
+			end
+		end
+
+		local now = os.clock()
+		for _, slotIdx in ipairs(readyOpenSlots) do
+			if now - (openInFlightAt[slotIdx] or 0) >= 2.2 then
+				openInFlightAt[slotIdx] = now
+				openBusyUntil = now + 2.0
+				if firePopup({ Type = "LootBoxOpen", Slot = slotIdx }) then
+					return true, string.format("Opened Slot %d", slotIdx)
+				end
+				openInFlightAt[slotIdx] = nil
+				openBusyUntil = 0
+			end
+		end
+
+		if claimedCount > 0 then
+			return true, string.format("Claimed %d pending Point(s)", claimedCount)
+		end
+		if #pendingPickSlots > 0 then
+			return false, string.format("%d slot(s) waiting for Point pick (use Claim Points)", #pendingPickSlots)
 		end
 		return false, "No ready crates to open"
 	end
 
+	function ProgMod:OpenAllReadyCrates(): (boolean, string)
+		ensurePopupListener()
+		if manualOpenSeqRunning then
+			return false, "Crate sequence already running"
+		end
+
+		local readyOpenSlots, pendingPickSlots = getLootSnapshot()
+		if #readyOpenSlots == 0 and #pendingPickSlots == 0 then
+			return false, "No ready crates or pending points"
+		end
+
+		local targetAgent = self:GetCurrentPointAgent()
+		local claimedNow = 0
+		if #pendingPickSlots > 0 and autoPickPointEnabled then
+			local okPick = self:ClaimPendingPoints(nil, true)
+			if okPick then
+				claimedNow = #pendingPickSlots
+			end
+		end
+
+		if #readyOpenSlots == 0 then
+			if claimedNow > 0 then
+				return true, string.format("Claimed %d pending Point(s) -> %s", claimedNow, tostring(targetAgent))
+			end
+			if #pendingPickSlots > 0 then
+				return false, string.format("%d Point(s) waiting — use Claim Pending Points or turn Auto Pick ON", #pendingPickSlots)
+			end
+			return false, "No non-pending ready crates to open"
+		end
+
+		-- Fire first ready slot immediately, then continue remaining slots sequentially so server/OpenQueue never collides
+		manualOpenSeqRunning = true
+		local slotsToOpen = table.clone(readyOpenSlots)
+		local firstSlot = table.remove(slotsToOpen, 1)
+		local openedFirst = false
+		if firstSlot then
+			openInFlightAt[firstSlot] = os.clock()
+			openBusyUntil = os.clock() + 2.0
+			openedFirst = firePopup({ Type = "LootBoxOpen", Slot = firstSlot })
+			if not openedFirst then
+				openInFlightAt[firstSlot] = nil
+				openBusyUntil = 0
+			end
+		end
+
+		if #slotsToOpen > 0 then
+			task.spawn(function()
+				for _, slotIdx in ipairs(slotsToOpen) do
+					if not running then
+						break
+					end
+					-- Wait briefly for previous LootProgressionResult (and pick pending point if triggered)
+					local deadline = os.clock() + 1.6
+					while running and os.clock() < openBusyUntil and os.clock() < deadline do
+						task.wait(0.1)
+					end
+					task.wait(0.15)
+					if autoPickPointEnabled then
+						ProgMod:ClaimPendingPoints(nil, true)
+						task.wait(0.12)
+					end
+					openInFlightAt[slotIdx] = os.clock()
+					openBusyUntil = os.clock() + 2.0
+					if not firePopup({ Type = "LootBoxOpen", Slot = slotIdx }) then
+						openInFlightAt[slotIdx] = nil
+						openBusyUntil = 0
+					end
+				end
+				manualOpenSeqRunning = false
+			end)
+		else
+			manualOpenSeqRunning = false
+		end
+
+		local partsMsg: { string } = {}
+		if claimedNow > 0 then
+			table.insert(partsMsg, string.format("Claimed %d Point(s) -> %s", claimedNow, tostring(targetAgent)))
+		end
+		if openedFirst then
+			table.insert(partsMsg, string.format("Opening %d crate(s) sequentially", 1 + #slotsToOpen))
+		end
+		if #partsMsg > 0 then
+			return true, table.concat(partsMsg, " | ")
+		end
+		return false, "Failed to send LootBoxOpen (bridge unavailable)"
+	end
+
 	function ProgMod:InsertAvailableCrate(): (boolean, string)
-		local _, _, emptySlots, availList = self:GetLootSummary()
+		ensurePopupListener()
+		local _, _, _, emptySlots, availList = getLootSnapshot()
 		if #emptySlots == 0 then
 			return false, "All unlocked loot slots are occupied"
 		end
@@ -4499,7 +4817,7 @@ local ProgressionLoot = (function()
 		end
 		local slotIdx = emptySlots[1]
 		local crateId = availList[1].Id
-		local ok = GameBridge:FireClientBridge("Popup", {
+		local ok = firePopup({
 			Type = "LootBoxInsert",
 			Slot = slotIdx,
 			Crate = crateId,
@@ -4539,7 +4857,7 @@ local ProgressionLoot = (function()
 
 	function ProgMod:GetStatusText(): string
 		local prof = getCurrentProfile()
-		local readyCount, unlocked, emptySlots, availList = self:GetLootSummary()
+		local readyCount, unlocked, emptySlots, availList, pendingCount = self:GetLootSummary()
 		local availCount = 0
 		for _, item in ipairs(availList) do
 			availCount += item.Count
@@ -4557,12 +4875,15 @@ local ProgressionLoot = (function()
 		if pveData and prof and prof.statAllocations then
 			totalLvls = pveData.GetTotalLevels(prof.statAllocations)
 		end
+		local pointAgent = self:GetCurrentPointAgent() or "?"
 		return string.format(
-			"PvE Coins: %d | Gems: %d | Upgrade Levels: %d\nCrates: %d Ready / %d Unlocked Slots (%d Empty, %d Queued)\nAugment Index Claimable: %d (+%d Gems)",
+			"PvE Coins: %d | Gems: %d | Upgrades: %d | Point Char: %s\nCrates: %d Ready / %d Pending / %d Slots (%d Empty, %d Bag)\nAugment Index Claimable: %d (+%d Gems)",
 			math.floor(getPvECoins()),
 			math.floor(getGems()),
 			totalLvls,
+			tostring(pointAgent),
 			readyCount,
+			pendingCount,
 			unlocked,
 			#emptySlots,
 			availCount,
@@ -4579,6 +4900,7 @@ local ProgressionLoot = (function()
 			if not running then
 				break
 			end
+			ensurePopupListener()
 			local now = os.clock()
 			if autoUpgradeEnabled and now - lastUpgradeAt >= 0.9 then
 				lastUpgradeAt = now
@@ -4599,11 +4921,20 @@ local ProgressionLoot = (function()
 					end
 				end
 			end
-			if autoCratesEnabled and now - lastCrateActionAt >= 1.2 then
+			if autoPickPointEnabled and not autoCratesEnabled and now - lastAutoPickAt >= 1.6 then
+				lastAutoPickAt = now
+				local _, _, _, _, pendingCount = ProgMod:GetLootSummary()
+				if pendingCount > 0 then
+					ProgMod:ClaimPendingPoints(nil, true)
+				end
+			end
+			if autoCratesEnabled and now - lastCrateActionAt >= 1.1 then
 				lastCrateActionAt = now
-				local readyCount, _, emptySlots, availList = ProgMod:GetLootSummary()
-				if readyCount > 0 then
-					ProgMod:OpenAllReadyCrates()
+				local readyCount, _, emptySlots, availList, pendingCount = ProgMod:GetLootSummary()
+				if pendingCount > 0 and autoPickPointEnabled then
+					ProgMod:ClaimPendingPoints(nil, true)
+				elseif readyCount > 0 and now >= openBusyUntil then
+					ProgMod:OpenNextReadyCrate(autoPickPointEnabled)
 				elseif #emptySlots > 0 and #availList > 0 then
 					ProgMod:InsertAvailableCrate()
 				end
@@ -4624,6 +4955,12 @@ local ProgressionLoot = (function()
 
 	function ProgMod:Destroy()
 		running = false
+		if popupBridgeConn and type(popupBridgeConn.Disconnect) == "function" then
+			pcall(function()
+				popupBridgeConn:Disconnect()
+			end)
+			popupBridgeConn = nil
+		end
 	end
 
 	return ProgMod
@@ -5482,6 +5819,7 @@ local featureStates = {
 	AutoAcceptPortal = false,
 	AutoUpgrade = false,
 	AutoCrates = false,
+	AutoPickLootPoint = true,
 	AutoAugmentClaim = false,
 	AutoQuests = false,
 	CustomWalkSpeed = false,
@@ -5501,6 +5839,7 @@ local TOGGLE_FEATURE_ORDER = {
 	"AutoAcceptPortal",
 	"AutoUpgrade",
 	"AutoCrates",
+	"AutoPickLootPoint",
 	"AutoAugmentClaim",
 	"AutoQuests",
 	"CustomWalkSpeed",
@@ -5880,7 +6219,7 @@ do
 
 	uiControls.AutoCrates = Tab:CreateToggle({
 		Name = "Auto Insert & Open Ready Crates",
-		Description = "Fills empty unlocked slots and opens ready crates automatically",
+		Description = "Fills empty slots, opens ready crates cleanly, and claims points",
 		CurrentValue = false,
 		Callback = function(on: boolean)
 			if _isResetting then return end
@@ -5888,6 +6227,20 @@ do
 			ProgressionLoot:SetAutoCrates(on)
 			syncWorkspaceFolderState()
 			notify("Auto Crates", on and "Enabled" or "Disabled", on and COLOR_OK or COLOR_ERR, 2)
+		end,
+	})
+
+	uiControls.AutoPickLootPoint = Tab:CreateToggle({
+		Name = "Auto Pick Point (Equipped Character)",
+		Description = "Automatically sends crate Skill Points to your currently equipped character",
+		CurrentValue = true,
+		Callback = function(on: boolean)
+			if _isResetting then return end
+			featureStates.AutoPickLootPoint = (on == true)
+			ProgressionLoot:SetAutoPickPoint(on)
+			syncWorkspaceFolderState()
+			progStatusPara:Set({ Content = ProgressionLoot:GetStatusText() })
+			notify("Point Auto-Pick", on and "Enabled" or "Disabled", on and COLOR_OK or COLOR_ERR, 2)
 		end,
 	})
 
@@ -5903,6 +6256,21 @@ do
 					notify("Loot Crates", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
 				end,
 			},
+			{
+				Text = "Claim Pending Points",
+				Color = COLOR_PURPLE,
+				Callback = function()
+					local ok, msg = ProgressionLoot:ClaimPendingPoints(nil, false)
+					progStatusPara:Set({ Content = ProgressionLoot:GetStatusText() })
+					notify("Crate Points", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
+				end,
+			},
+		},
+	})
+
+	Tab:CreateButtonRow({
+		Height = 36,
+		Buttons = {
 			{
 				Text = "Insert Crate",
 				Color = COLOR_FROST,
@@ -6308,6 +6676,7 @@ local function resetAllFeaturesToDefault(reason: string?)
 	featureStates.AutoAcceptPortal = false
 	featureStates.AutoUpgrade = false
 	featureStates.AutoCrates = false
+	featureStates.AutoPickLootPoint = true
 	featureStates.AutoAugmentClaim = false
 	featureStates.AutoQuests = false
 	featureStates.CustomWalkSpeed = false
@@ -6328,6 +6697,7 @@ local function resetAllFeaturesToDefault(reason: string?)
 	LobbyQueue:SetAutoAcceptPortal(false)
 	ProgressionLoot:SetAutoUpgrade(false)
 	ProgressionLoot:SetAutoCrates(false)
+	ProgressionLoot:SetAutoPickPoint(true)
 	ProgressionLoot:SetAutoAugmentClaim(false)
 	QuestsShop:SetAutoQuests(false)
 	MoveTP:SetWalkSpeed(false, 32)
@@ -6346,6 +6716,7 @@ local function resetAllFeaturesToDefault(reason: string?)
 		AutoAcceptPortal = false,
 		AutoUpgrade = false,
 		AutoCrates = false,
+		AutoPickLootPoint = true,
 		AutoAugmentClaim = false,
 		AutoQuests = false,
 		WalkSpeedToggle = false,
