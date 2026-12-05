@@ -4076,6 +4076,7 @@ end)()
 local PVERun = (function()
 	local Players = game:GetService("Players")
 	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local Workspace = game:GetService("Workspace")
 	local LocalPlayer = Players.LocalPlayer
 
 	local RunMod = {}
@@ -4101,6 +4102,11 @@ local PVERun = (function()
 	local lastReplayKey = ""
 	local lastAugmentPickKey = ""
 	local lastPickSummary = "None"
+	local lastWaveBannerPhase = ""
+	local lastWaveBannerWave = 0
+	local runEndedAt = 0
+	local replayWaitSeq = 0
+	local replayWaitState = "Idle"
 	local running = true
 	local runListenersBound = false
 
@@ -4399,29 +4405,153 @@ local PVERun = (function()
 		return nil
 	end
 
-	local function tryAutoReplay(triggerTag: string?)
+	local function isRunEnded(): boolean
+		if currentRunSummary ~= nil or currentRunDecision ~= nil then
+			return true
+		end
+		if type(currentRunSnap) == "table" then
+			local lc = currentRunSnap.lifecycle
+			return lc == "Completed" or lc == "Failed"
+		end
+		return false
+	end
+
+	local function getSummaryMenuStatus(): (boolean, boolean, string)
+		local pGui = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		local pveGui = pGui and pGui:FindFirstChild("PVERun")
+		if pveGui and pveGui:IsA("ScreenGui") and pveGui.Enabled then
+			local summaryFrame = pveGui:FindFirstChild("Summary", true)
+			if summaryFrame then
+				local decisionContainer = summaryFrame:FindFirstChild("Decision", true) or summaryFrame
+				local barInst = decisionContainer:FindFirstChild("Bar", true)
+				local replayInst = decisionContainer:FindFirstChild("Replay", true) or summaryFrame:FindFirstChild("Replay", true)
+				if replayInst then
+					local uiVisible = true
+					local cur: Instance? = replayInst
+					while cur and cur ~= pveGui do
+						if cur:IsA("GuiObject") and not cur.Visible then
+							uiVisible = false
+							break
+						end
+						cur = cur.Parent
+					end
+					if uiVisible then
+						local barAlpha = 0
+						if barInst and barInst:IsA("CanvasGroup") then
+							barAlpha = barInst.GroupTransparency
+						end
+						local sized = (not replayInst:IsA("GuiObject")) or (replayInst.AbsoluteSize.X > 10 and replayInst.AbsoluteSize.Y > 10)
+						if sized and barAlpha <= 0.65 then
+							return true, true, "SummaryUI"
+						end
+						return true, false, "FadingIn"
+					end
+				end
+				return true, false, "SummaryMounted"
+			end
+		end
+		local rc = GameBridge:GetCachedController("RunController", true)
+		if type(rc) == "table" and type(rc.Store) == "table" and type(rc.Store.GetState) == "function" then
+			local okSt, st = pcall(function()
+				return rc.Store:GetState()
+			end)
+			if okSt and type(st) == "table" and st.summary ~= nil and st.summary ~= false then
+				return true, false, "StoreSummaryOpen"
+			end
+		end
+		return false, false, "WaitingSummary"
+	end
+
+	local function tryAutoReplay(_triggerTag: string?)
 		if not running or not config.AutoReplay then
 			return
 		end
 		if myDecisionChoice(currentRunDecision) == "Replay" then
+			replayWaitState = "Voted"
 			return
 		end
-		local runKey = tostring(currentRunId or "run") .. ":" .. tostring(triggerTag or "")
-		if lastReplayKey == runKey then
+		if not isRunEnded() then
+			return
+		end
+		if runEndedAt == 0 then
+			runEndedAt = os.clock()
+		end
+		local runKey = tostring(currentRunId or "run")
+		if lastReplayKey == runKey and replayWaitState ~= "Idle" then
 			return
 		end
 		lastReplayKey = runKey
-		task.delay(0.28, function()
-			if not running or not config.AutoReplay then
-				return
-			end
-			if myDecisionChoice(currentRunDecision) == "Replay" then
-				return
-			end
-			local ok, msg = RunMod:VoteReplay(false)
-			if ok and notifyCb then
-				local outcomeStr = currentRunSummary and tostring(currentRunSummary.outcome or "Ended") or "Run Ended"
-				notifyCb("Auto Replay (" .. outcomeStr .. ")", msg, Color3.fromRGB(52, 211, 153), 2.5)
+		replayWaitState = "WaitingSummary"
+		replayWaitSeq += 1
+		local mySeq = replayWaitSeq
+
+		task.spawn(function()
+			local summaryMountedAt = 0
+			while running and config.AutoReplay and mySeq == replayWaitSeq do
+				if not isRunEnded() then
+					replayWaitState = "Idle"
+					return
+				end
+				if myDecisionChoice(currentRunDecision) == "Replay" then
+					replayWaitState = "Voted"
+					return
+				end
+
+				local mounted, btnReady, reason = getSummaryMenuStatus()
+				if mounted and summaryMountedAt == 0 then
+					summaryMountedAt = os.clock()
+				end
+
+				local serverNow = 0
+				pcall(function()
+					serverNow = Workspace:GetServerTimeNow()
+				end)
+				local decEndsAt = type(currentRunDecision) == "table" and tonumber(currentRunDecision.endsAt) or nil
+				local deadlineNear = (decEndsAt ~= nil and serverNow > 0 and (decEndsAt - serverNow) <= 2.5)
+				local elapsedTotal = os.clock() - runEndedAt
+				local fadeFallback = (summaryMountedAt > 0 and (os.clock() - summaryMountedAt) >= 2.2)
+				local hardTimeoutFallback = (elapsedTotal >= 12.0)
+				local hasDecisionPacket = (currentRunDecision ~= nil)
+
+				if (btnReady and (hasDecisionPacket or elapsedTotal >= 1.2))
+					or (fadeFallback and hasDecisionPacket)
+					or deadlineNear
+					or hardTimeoutFallback
+				then
+					if btnReady then
+						task.wait(0.35)
+					end
+					if not running or not config.AutoReplay or mySeq ~= replayWaitSeq then
+						return
+					end
+					if not isRunEnded() then
+						replayWaitState = "Idle"
+						return
+					end
+					if myDecisionChoice(currentRunDecision) == "Replay" then
+						replayWaitState = "Voted"
+						return
+					end
+					local ok, msg = RunMod:VoteReplay(false)
+					if ok then
+						replayWaitState = "Voted"
+						if notifyCb then
+							local outcomeStr = (currentRunSummary and tostring(currentRunSummary.outcome or "Ended"))
+								or (currentRunDecision and tostring(currentRunDecision.outcome or "Ended"))
+								or (currentRunSnap and tostring(currentRunSnap.lifecycle or "Ended"))
+								or "Run Ended"
+							notifyCb(
+								"Auto Replay (" .. outcomeStr .. ")",
+								msg .. (btnReady and " [Summary Menu]" or (" [" .. reason .. "]")),
+								Color3.fromRGB(52, 211, 153),
+								2.5
+							)
+						end
+						return
+					end
+				end
+
+				task.wait(0.2)
 			end
 		end)
 	end
@@ -4439,19 +4569,53 @@ local PVERun = (function()
 			if pveRun.Snapshot and type(pveRun.Snapshot.listen) == "function" then
 				pveRun.Snapshot.listen(function(snap)
 					if running and type(snap) == "table" then
-						if snap.runId ~= nil and snap.runId ~= currentRunId then
-							currentRunId = snap.runId
+						local prevSnap = currentRunSnap
+						local prevLc = type(prevSnap) == "table" and tostring(prevSnap.lifecycle or "") or ""
+						local lc = tostring(snap.lifecycle or "")
+						local wasEnded = (prevLc == "Completed" or prevLc == "Failed")
+							or (currentRunSummary ~= nil or currentRunDecision ~= nil)
+						local restartedInPlace = wasEnded and (lc == "WaitingForRoster" or lc == "Intermission" or lc == "WaveActive" or lc == "BossActive")
+						if (snap.runId ~= nil and snap.runId ~= currentRunId) or restartedInPlace then
+							currentRunId = snap.runId or currentRunId
 							currentOffer = nil
 							currentRunSummary = nil
 							currentRunDecision = nil
 							lastReplayKey = ""
 							lastAugmentPickKey = ""
+							lastWaveBannerPhase = ""
+							lastWaveBannerWave = 0
+							runEndedAt = 0
+							replayWaitState = "Idle"
+							replayWaitSeq += 1
 							table.clear(sessionPickedAugments)
 						end
-						currentRunSnap = snap
-						if config.AutoReplay and (snap.lifecycle == "Completed" or snap.lifecycle == "Failed") then
-							tryAutoReplay("snap_" .. tostring(snap.lifecycle))
+						if lc == "Completed" or lc == "Failed" or lc == "Returning" or lc == "Closed" or lc == "WaitingForRoster" then
+							lastWaveBannerPhase = ""
+							lastWaveBannerWave = 0
+						elseif lc == "Intermission" and prevLc ~= "Intermission" then
+							lastWaveBannerPhase = ""
+							lastWaveBannerWave = 0
+						elseif lc == "WaveActive" and lastWaveBannerWave > 0 and (tonumber(snap.waveIndex) or 0) > lastWaveBannerWave then
+							lastWaveBannerPhase = ""
+							lastWaveBannerWave = 0
 						end
+						currentRunSnap = snap
+						if lc == "Completed" or lc == "Failed" then
+							if runEndedAt == 0 then
+								runEndedAt = os.clock()
+							end
+							if config.AutoReplay then
+								tryAutoReplay("snap_" .. lc)
+							end
+						end
+					end
+				end)
+			end
+			if pveRun.WaveBanner and type(pveRun.WaveBanner.listen) == "function" then
+				pveRun.WaveBanner.listen(function(pkt)
+					if running and type(pkt) == "table" then
+						lastWaveBannerPhase = tostring(pkt.phase or "")
+						lastWaveBannerWave = tonumber(pkt.waveIndex) or 0
 					end
 				end)
 			end
@@ -4459,6 +4623,9 @@ local PVERun = (function()
 				pveRun.DecisionState.listen(function(dec)
 					if running and type(dec) == "table" then
 						currentRunDecision = dec
+						if runEndedAt == 0 then
+							runEndedAt = os.clock()
+						end
 						if config.AutoReplay then
 							tryAutoReplay("dec_" .. tostring(dec.revision or 0))
 						end
@@ -4469,6 +4636,9 @@ local PVERun = (function()
 				pveRun.RunSummary.listen(function(sum)
 					if running and type(sum) == "table" then
 						currentRunSummary = sum
+						if runEndedAt == 0 then
+							runEndedAt = os.clock()
+						end
 						if config.AutoReplay then
 							tryAutoReplay("summary_" .. tostring(sum.outcome or "end"))
 						end
@@ -4477,8 +4647,13 @@ local PVERun = (function()
 			end
 			if pveRun.Outcome and type(pveRun.Outcome.listen) == "function" then
 				pveRun.Outcome.listen(function(pkt)
-					if running and type(pkt) == "table" and config.AutoReplay then
-						tryAutoReplay("outcome_" .. tostring(pkt.result or "end"))
+					if running and type(pkt) == "table" then
+						if runEndedAt == 0 then
+							runEndedAt = os.clock()
+						end
+						if config.AutoReplay then
+							tryAutoReplay("outcome_" .. tostring(pkt.result or "end"))
+						end
 					end
 				end)
 			end
@@ -4590,8 +4765,15 @@ local PVERun = (function()
 
 	function RunMod:SetAutoReplay(b: boolean)
 		config.AutoReplay = b == true
-		if config.AutoReplay and (currentRunDecision ~= nil or (currentRunSnap and (currentRunSnap.lifecycle == "Completed" or currentRunSnap.lifecycle == "Failed"))) then
-			tryAutoReplay("toggle_on")
+		if config.AutoReplay then
+			if isRunEnded() then
+				tryAutoReplay("toggle_on")
+			end
+		else
+			replayWaitSeq += 1
+			if replayWaitState == "WaitingSummary" then
+				replayWaitState = "Idle"
+			end
 		end
 	end
 
@@ -4696,28 +4878,60 @@ local PVERun = (function()
 		return currentRunDecision
 	end
 
+	function RunMod:IsBossWave(): boolean
+		if type(currentRunSnap) == "table" then
+			local lc = tostring(currentRunSnap.lifecycle or "")
+			if lc == "BossActive" then
+				return true
+			end
+			if lc == "Intermission" or lc == "Completed" or lc == "Failed" or lc == "Returning" or lc == "Closed" or lc == "WaitingForRoster" then
+				return false
+			end
+			local waveIdx = tonumber(currentRunSnap.waveIndex) or 0
+			local waveTot = tonumber(currentRunSnap.waveTotal) or 0
+			if waveTot > 0 and waveIdx >= waveTot and lc == "WaveActive" then
+				return true
+			end
+			if lastWaveBannerPhase == "Boss" and (lastWaveBannerWave == 0 or waveIdx <= lastWaveBannerWave) then
+				return true
+			end
+			return false
+		end
+		return lastWaveBannerPhase == "Boss"
+	end
+
+	function RunMod:IsSummaryMenuReady(): boolean
+		local _, btnReady = getSummaryMenuStatus()
+		return btnReady
+	end
+
 	function RunMod:GetStatusText(): string
 		local placeStr = self:GetCurrentPlace()
 		local runStr = "Waiting for Run"
 		if type(currentRunSnap) == "table" then
 			runStr = string.format(
-				"%s | Wave %d/%d (%s)",
+				"%s | Wave %d/%d (%s)%s",
 				tostring(currentRunSnap.lifecycle or "?"),
 				tonumber(currentRunSnap.waveIndex) or 0,
 				tonumber(currentRunSnap.waveTotal) or 0,
-				tostring(currentRunSnap.difficultyId or "?")
+				tostring(currentRunSnap.difficultyId or "?"),
+				self:IsBossWave() and " [BOSS]" or ""
 			)
 		end
+		local _, sumReady, sumReason = getSummaryMenuStatus()
 		local decStr = currentRunDecision and tostring(currentRunDecision.outcome or "Open") or "None"
+		local sumUiStr = isRunEnded() and (sumReady and "Menu Ready" or sumReason) or "In Run"
 		local offerStr = (type(currentOffer) == "table" and type(currentOffer.cards) == "table") and (tostring(#currentOffer.cards) .. " cards open") or "None"
 		return string.format(
-			"Place: %s | Run: %s\nDecision: %s | Offer: %s | Last Pick: %s\nAuto Replay: %s | Smart Card: %s (Gem Priority: %s) | Helpers: %s/%s",
+			"Place: %s | Run: %s\nDecision: %s (%s) | Offer: %s | Last Pick: %s\nAuto Replay: %s (%s) | Smart Card: %s (Gem Priority: %s) | Helpers: %s/%s",
 			placeStr,
 			runStr,
 			decStr,
+			sumUiStr,
 			offerStr,
 			lastPickSummary,
 			config.AutoReplay and "ON" or "OFF",
+			replayWaitState,
 			config.AutoPickAugment and "ON" or "OFF",
 			config.AutoAugmentGemFirst and "ON" or "OFF",
 			config.AutoIntroSkip and "Skip" or "-",
@@ -4754,6 +4968,7 @@ local PVECombat = (function()
 
 	local LocalPlayer = Players.LocalPlayer
 	local CombatMod = {}
+	local CAM_LOCK_BIND = "ZeroSnowPVE_AntiCamLock"
 	local notifyCb: ((string, string, Color3?, number?) -> ())? = nil
 
 	local PRIORITY_OPTIONS = {
@@ -4802,6 +5017,7 @@ local PVECombat = (function()
 		AutoUseSkills = false,
 		AutoUseGear = true,
 		AutoAwaken = false,
+		AutoAwakenBossOnly = true,
 		LowHpEvade = false,
 		LowHpThreshold = 35,
 		LowHpResumeThreshold = 75,
@@ -4816,6 +5032,10 @@ local PVECombat = (function()
 		listenersBound = false,
 		hbConn = nil :: RBXScriptConnection?,
 		charConn = nil :: RBXScriptConnection?,
+		camLockBound = false,
+		chModRef = nil :: any,
+		origSetMouseLock = nil :: any,
+		origTargetLockOn = nil :: any,
 		lastLoopAt = 0,
 		lastSkillAt = 0,
 		lastSkillTryAt = 0,
@@ -4838,6 +5058,7 @@ local PVECombat = (function()
 		lastStunLabel = "",
 		lastGroundY = nil :: number?,
 		lastAnchorPos = nil :: Vector3?,
+		bossAliveNow = false,
 		targetName = "None",
 		targetHpText = "-",
 		modeLabel = "Idle",
@@ -5082,6 +5303,7 @@ local PVECombat = (function()
 		local nc = resolveNpcConstants()
 		local seen: { [Model]: boolean } = {}
 		local candidates: { any } = {}
+		local anyBoss = false
 
 		local function collect(inst: Instance)
 			if not inst:IsA("Model") or seen[inst] then
@@ -5090,6 +5312,9 @@ local PVECombat = (function()
 			seen[inst] = true
 			local ok, root, hum, hp, maxHp, isBoss, isBurrowed = isValidEnemy(inst, nc)
 			if ok and root then
+				if isBoss then
+					anyBoss = true
+				end
 				table.insert(candidates, {
 					model = inst,
 					root = root,
@@ -5117,6 +5342,7 @@ local PVECombat = (function()
 				collect(inst)
 			end
 		end
+		rt.bossAliveNow = anyBoss
 		if #candidates == 0 then
 			return nil
 		end
@@ -5195,8 +5421,11 @@ local PVECombat = (function()
 		return (total > 0 and ready == 0), ready, total
 	end
 
-	local function handleAwaken()
+	local function handleAwaken(isBossStage: boolean)
 		if not cfg.AutoAwaken then
+			return
+		end
+		if cfg.AutoAwakenBossOnly and not isBossStage then
 			return
 		end
 		local now = os.clock()
@@ -5508,7 +5737,8 @@ local PVECombat = (function()
 			return
 		end
 
-		handleAwaken()
+		local isBossStage = (PVERun:IsBossWave() == true) or rt.bossAliveNow
+		handleAwaken(isBossStage)
 
 		if not cfg.AutoFarm or not target then
 			if rt.m1Active then
@@ -5581,11 +5811,180 @@ local PVECombat = (function()
 		rt.modeLabel = target.isBoss and "Fighting Boss" or "Farming Mobs"
 	end
 
+	local function isDeltaXMobile(): boolean
+		if not UserInputService.TouchEnabled then
+			return false
+		end
+		local execName = ""
+		pcall(function()
+			local okG, genv = pcall(function()
+				return getgenv and getgenv()
+			end)
+			local fn = (okG and type(genv) == "table" and (genv.identifyexecutor or genv.getexecutorname))
+				or rawget(_G, "identifyexecutor")
+				or rawget(_G, "getexecutorname")
+			if type(fn) ~= "function" then
+				local okF, fenv = pcall(function()
+					return getfenv and getfenv(0)
+				end)
+				if okF and type(fenv) == "table" then
+					fn = fenv.identifyexecutor or fenv.getexecutorname
+				end
+			end
+			if type(fn) == "function" then
+				execName = string.lower(tostring(fn() or ""))
+			end
+		end)
+		if string.find(execName, "delta", 1, true) ~= nil then
+			return true
+		end
+		return (not UserInputService.KeyboardEnabled) and (not UserInputService.MouseEnabled)
+	end
+
+	local function patchCameraHandlerModule(chMod: any)
+		if type(chMod) ~= "table" or rt.chModRef == chMod then
+			return
+		end
+		if type(table.isfrozen) == "function" and table.isfrozen(chMod) then
+			return
+		end
+		rt.chModRef = chMod
+		if type(chMod.SetMouseLock) == "function" then
+			rt.origSetMouseLock = chMod.SetMouseLock
+			chMod.SetMouseLock = function(selfObj, val)
+				if not rt.destroyed and isDeltaXMobile() then
+					return rt.origSetMouseLock(selfObj, false)
+				end
+				return rt.origSetMouseLock(selfObj, val)
+			end
+		end
+		if type(chMod.TargetLockOn) == "function" then
+			rt.origTargetLockOn = chMod.TargetLockOn
+			chMod.TargetLockOn = function(selfObj)
+				if not rt.destroyed and isDeltaXMobile() then
+					if type(selfObj) == "table" and selfObj.ActiveLockTarget ~= nil then
+						return rt.origTargetLockOn(selfObj)
+					end
+					return
+				end
+				return rt.origTargetLockOn(selfObj)
+			end
+		end
+	end
+
+	local function restoreCameraHandlerModule()
+		if type(rt.chModRef) == "table" then
+			pcall(function()
+				if rt.origSetMouseLock then
+					rt.chModRef.SetMouseLock = rt.origSetMouseLock
+				end
+				if rt.origTargetLockOn then
+					rt.chModRef.TargetLockOn = rt.origTargetLockOn
+				end
+			end)
+		end
+		rt.chModRef = nil
+		rt.origSetMouseLock = nil
+		rt.origTargetLockOn = nil
+	end
+
+	local function enforceMobileCamUnlock(deepSync: boolean?)
+		if rt.destroyed or GameBridge:IsUiBuildMode() or not isDeltaXMobile() then
+			return
+		end
+		local cam = Workspace.CurrentCamera
+		if cam and cam.CameraType == Enum.CameraType.Scriptable then
+			return
+		end
+		pcall(function()
+			if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
+				UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+			end
+		end)
+		pcall(function()
+			local ugs = UserSettings():GetService("UserGameSettings")
+			if ugs and ugs.RotationType == Enum.RotationType.CameraRelative then
+				ugs.RotationType = Enum.RotationType.MovementRelative
+			end
+		end)
+		if cam and cam.CameraType == Enum.CameraType.Track then
+			pcall(function()
+				cam.CameraType = Enum.CameraType.Custom
+			end)
+		end
+		local _, _, hum = GameBridge:GetCharacterParts()
+		if hum and math.abs(hum.CameraOffset.X) > 0.05 then
+			pcall(function()
+				hum.CameraOffset = Vector3.new(0, hum.CameraOffset.Y, hum.CameraOffset.Z)
+			end)
+		end
+		if deepSync then
+			local chMod = GameBridge:GetCachedController("Character/CameraHandler", false)
+			if chMod then
+				patchCameraHandlerModule(chMod)
+			end
+			local ccCtrl = GameBridge:GetCachedController("Character/CharacterController", false)
+			local ch = ccCtrl and ccCtrl.CameraHandler
+			if type(ch) == "table" then
+				if ch.ActiveLockTarget ~= nil and type(ch.TargetLockOn) == "function" then
+					pcall(ch.TargetLockOn, ch)
+				end
+				local okS, shiftOn = false, false
+				if chMod and type(chMod.IsShiftLockOn) == "function" then
+					okS, shiftOn = pcall(chMod.IsShiftLockOn)
+				end
+				if (okS and shiftOn == true) or (cam and cam.CameraType == Enum.CameraType.Track) then
+					if type(ch.SetMouseLock) == "function" then
+						pcall(ch.SetMouseLock, ch, false)
+					end
+				end
+			end
+			pcall(RunService.UnbindFromRenderStep, RunService, "CharacterLock")
+			local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
+			local pmInst = ps and ps:FindFirstChild("PlayerModule")
+			local pm = pmInst and GameBridge:GetCachedModule(pmInst)
+			if type(pm) == "table" and type(pm.SetMouseLock) == "function" then
+				pcall(pm.SetMouseLock, pm, false)
+			end
+		end
+	end
+
+	local function ensureDeltaMobileAntiCamLock()
+		if rt.destroyed or rt.camLockBound or GameBridge:IsUiBuildMode() or not isDeltaXMobile() then
+			return
+		end
+		rt.camLockBound = true
+		task.spawn(function()
+			getCombatController("Character/CameraHandler")
+			getCombatController("Character/CharacterController")
+			local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
+			local pmInst = ps and ps:FindFirstChild("PlayerModule")
+			if pmInst then
+				GameBridge:SafeRequireTimed(pmInst, 0.25)
+			end
+			enforceMobileCamUnlock(true)
+		end)
+		local frameTick = 0
+		pcall(function()
+			RunService:BindToRenderStep(CAM_LOCK_BIND, Enum.RenderPriority.Camera.Value + 1, function()
+				if rt.destroyed then
+					return
+				end
+				frameTick += 1
+				enforceMobileCamUnlock((frameTick % 20) == 1)
+			end)
+		end)
+		enforceMobileCamUnlock(true)
+		task.delay(0.25, function() enforceMobileCamUnlock(true) end)
+		task.delay(0.9, function() enforceMobileCamUnlock(true) end)
+	end
+
 	local function bindRuntimeLoops()
 		if rt.listenersBound or GameBridge:IsUiBuildMode() then
 			return
 		end
 		rt.listenersBound = true
+		ensureDeltaMobileAntiCamLock()
 
 		local genNet = GameBridge:GetNetwork("GeneralPacket")
 		if type(genNet) == "table" and type(genNet.AwakeningUpdate) == "table" and type(genNet.AwakeningUpdate.listen) == "function" then
@@ -5663,6 +6062,10 @@ local PVECombat = (function()
 				rt.awakeningActive = false
 				rt.lastGroundY = nil
 				rt.chargeObj = nil
+				if isDeltaXMobile() then
+					task.delay(0.15, function() enforceMobileCamUnlock(true) end)
+					task.delay(0.6, function() enforceMobileCamUnlock(true) end)
+				end
 			end)
 		end
 
@@ -5752,6 +6155,10 @@ local PVECombat = (function()
 		end
 	end
 
+	function CombatMod:SetAutoAwakenBossOnly(b: boolean)
+		cfg.AutoAwakenBossOnly = b == true
+	end
+
 	function CombatMod:SetLowHpEvade(b: boolean)
 		cfg.LowHpEvade = b == true
 		if cfg.LowHpEvade then
@@ -5818,7 +6225,10 @@ local PVECombat = (function()
 		local ac = getCombatController("Agent/AgentController")
 		local awPct = (ac and tonumber(ac.AwakeningProgress)) or rt.awakeningPct or 0
 		local awAct = (ac and ac.AwakeningActive == true) or rt.awakeningActive
-		local awStr = awAct and "ACTIVE" or string.format("%d%%", math.round(awPct))
+		local isBossStage = (PVERun:IsBossWave() == true) or rt.bossAliveNow
+		local awStr = awAct
+			and "ACTIVE"
+			or ((cfg.AutoAwaken and cfg.AutoAwakenBossOnly and awPct >= 100 and not isBossStage) and "100% (Wait Boss)" or string.format("%d%%", math.round(awPct)))
 		local skStr = rt.totalSkillsCount > 0 and string.format("%d/%d Ready", rt.readySkillsCount, rt.totalSkillsCount) or "Unbound"
 		local dec = PVERun:GetRunDecision()
 		local snap = PVERun:GetRunSnapshot()
@@ -5868,6 +6278,11 @@ local PVECombat = (function()
 		cfg.AirEvadeStun = false
 		setM1State(false)
 		destroyHoverStabilizer()
+		if rt.camLockBound then
+			rt.camLockBound = false
+			pcall(RunService.UnbindFromRenderStep, RunService, CAM_LOCK_BIND)
+		end
+		restoreCameraHandlerModule()
 		if rt.hbConn then
 			rt.hbConn:Disconnect()
 			rt.hbConn = nil
@@ -6001,6 +6416,7 @@ local function getDefaultFeatureStates()
 		AutoUseSkills = false,
 		AutoUseGear = true,
 		AutoAwaken = false,
+		AutoAwakenBossOnly = true,
 		LowHpEvade = false,
 		LowHpThreshold = 35,
 		LowHpResumeThreshold = 75,
@@ -6029,6 +6445,7 @@ local TOGGLE_FEATURE_ORDER = {
 	"AutoUseSkills",
 	"AutoUseGear",
 	"AutoAwaken",
+	"AutoAwakenBossOnly",
 	"LowHpEvade",
 	"AirEvadeCDM1",
 	"AirEvadeStun",
@@ -6062,6 +6479,7 @@ local function applyFeatureStatesToModules()
 	PVECombat:SetAutoUseSkills(featureStates.AutoUseSkills)
 	PVECombat:SetAutoUseGear(featureStates.AutoUseGear)
 	PVECombat:SetAutoAwaken(featureStates.AutoAwaken)
+	PVECombat:SetAutoAwakenBossOnly(featureStates.AutoAwakenBossOnly)
 	PVECombat:SetLowHpEvade(featureStates.LowHpEvade)
 	PVECombat:SetLowHpThreshold(featureStates.LowHpThreshold)
 	PVECombat:SetLowHpResumeThreshold(featureStates.LowHpResumeThreshold)
@@ -6436,12 +6854,25 @@ buildTabSafe(tabCombat, "Combat & Farm", function(Tab)
 
 	uiControls.AutoAwaken = Tab:CreateToggle({
 		Name = "Auto Awaken (Full Bar)",
-		Description = "Automatically activates Awakening when gauge reaches 100%",
+		Description = "Activates Awakening when gauge reaches 100% (respects Boss-Stage lock below)",
 		CurrentValue = featureStates.AutoAwaken,
 		Callback = function(on: boolean)
 			if _isResetting then return end
 			featureStates.AutoAwaken = (on == true)
 			PVECombat:SetAutoAwaken(on)
+			syncWorkspaceFolderState()
+			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
+		end,
+	})
+
+	uiControls.AutoAwakenBossOnly = Tab:CreateToggle({
+		Name = "Awaken Only At Boss Stage",
+		Description = "Holds 100% Awakening across normal waves until Boss wave / live Boss appears",
+		CurrentValue = featureStates.AutoAwakenBossOnly,
+		Callback = function(on: boolean)
+			if _isResetting then return end
+			featureStates.AutoAwakenBossOnly = (on == true)
+			PVECombat:SetAutoAwakenBossOnly(on)
 			syncWorkspaceFolderState()
 			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
 		end,
@@ -6588,7 +7019,7 @@ buildTabSafe(tabCards, "Cards & Replay", function(Tab)
 
 	uiControls.AutoReplay = Tab:CreateToggle({
 		Name = "Auto Replay (Win or Loss)",
-		Description = "Votes Replay automatically whenever a run ends (Completed or Failed)",
+		Description = "After Boss / run ends, waits for the Summary Menu then votes Replay (Win & Loss)",
 		CurrentValue = featureStates.AutoReplay,
 		Callback = function(on: boolean)
 			if _isResetting then return end
@@ -6763,6 +7194,7 @@ local function resetAllFeaturesToDefault(reason: string?)
 		AutoUseSkills = false,
 		AutoUseGear = true,
 		AutoAwaken = false,
+		AutoAwakenBossOnly = true,
 		LowHpEvade = false,
 		AirEvadeCDM1 = false,
 		AirEvadeStun = false,
@@ -6934,6 +7366,7 @@ local function preloadAndHydrateAsync()
 			GameBridge:GetNetwork(netName, true, 0.4)
 		end)
 	end
+	pcall(function() GameBridge:TryRequireControllerTimed("Agent/AgentController", false, 0.35) end)
 	pcall(function() PVERun:BindListeners() end)
 	pcall(function() PVECombat:BindListeners() end)
 
