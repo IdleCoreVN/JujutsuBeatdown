@@ -4085,8 +4085,6 @@ local PVERun = (function()
 	local config = {
 		AutoIntroSkip = false,
 		AutoPickAugment = false,
-		AutoAugmentGemFirst = true,
-		AutoAugmentHealPct = 30,
 		AutoReplay = false,
 		AutoRevive = false,
 	}
@@ -4310,8 +4308,8 @@ local PVERun = (function()
 				end
 
 				local totalScore = combatScore
-				if config.AutoAugmentGemFirst and needsGems then
-					totalScore += 100000 + gemPayout * 10000 + (freshLookup[idx] and 500 or 0)
+				if needsGems then
+					totalScore += 1000000 + gemPayout * 50000 + (freshLookup[idx] and 500 or 0)
 				end
 
 				if totalScore > bestScore then
@@ -4327,11 +4325,8 @@ local PVERun = (function()
 			end
 		end
 
-		if not bestNeedsGems and config.AutoAugmentHealPct > 0 then
-			local healThresh = math.clamp(config.AutoAugmentHealPct / 100, 0.05, 0.85)
-			if hpRatio <= healThresh and bestCombatScore < 220 then
-				return 0, "Reverse Cursed Technique (Heal)", false, 0
-			end
+		if not bestNeedsGems and hpRatio <= 0.25 and bestCombatScore < 180 then
+			return 0, "Reverse Cursed Technique (Heal)", false, 0
 		end
 
 		return bestIndex, bestCardId, bestNeedsGems, bestGems
@@ -4755,14 +4750,6 @@ local PVERun = (function()
 		end
 	end
 
-	function RunMod:SetAutoAugmentGemFirst(b: boolean)
-		config.AutoAugmentGemFirst = b == true
-	end
-
-	function RunMod:SetAutoAugmentHealPct(pct: number)
-		config.AutoAugmentHealPct = math.clamp(math.round(tonumber(pct) or 30), 0, 80)
-	end
-
 	function RunMod:SetAutoReplay(b: boolean)
 		config.AutoReplay = b == true
 		if config.AutoReplay then
@@ -4923,7 +4910,7 @@ local PVERun = (function()
 		local sumUiStr = isRunEnded() and (sumReady and "Menu Ready" or sumReason) or "In Run"
 		local offerStr = (type(currentOffer) == "table" and type(currentOffer.cards) == "table") and (tostring(#currentOffer.cards) .. " cards open") or "None"
 		return string.format(
-			"Place: %s | Run: %s\nDecision: %s (%s) | Offer: %s | Last Pick: %s\nAuto Replay: %s (%s) | Smart Card: %s (Gem Priority: %s) | Helpers: %s/%s",
+			"Place: %s | Run: %s\nDecision: %s (%s) | Offer: %s | Last Pick: %s\nAuto Replay: %s (%s) | Auto Card (Gem > Best): %s | Skip: %s | Revive: %s",
 			placeStr,
 			runStr,
 			decStr,
@@ -4933,9 +4920,8 @@ local PVERun = (function()
 			config.AutoReplay and "ON" or "OFF",
 			replayWaitState,
 			config.AutoPickAugment and "ON" or "OFF",
-			config.AutoAugmentGemFirst and "ON" or "OFF",
-			config.AutoIntroSkip and "Skip" or "-",
-			config.AutoRevive and "Rev" or "-"
+			config.AutoIntroSkip and "ON" or "OFF",
+			config.AutoRevive and "ON" or "OFF"
 		)
 	end
 
@@ -4971,17 +4957,14 @@ local PVECombat = (function()
 	local CAM_LOCK_BIND = "ZeroSnowPVE_AntiCamLock"
 	local notifyCb: ((string, string, Color3?, number?) -> ())? = nil
 
-	local PRIORITY_OPTIONS = {
-		"Boss First",
-		"Mobs First",
-		"Nearest",
-	}
-
-	local AIR_EVADE_MODES = {
-		"Weave Up (Post-M1 / CD)",
-		"Stay High On Skill CD",
-		"Aerial Offset (+8 Studs)",
-	}
+	local FARM_DISTANCE = 5.2
+	local FARM_HEIGHT = 0
+	local LOW_HP_RETREAT_PCT = 35
+	local LOW_HP_RESUME_PCT = 75
+	local LOW_HP_HOVER_HEIGHT = 38
+	local AIR_EVADE_HEIGHT = 28
+	local STUN_EVADE_SEC = 0.85
+	local CD_WEAVE_SEC = 0.85
 
 	local DEFAULT_NPC_CONST = {
 		Tag = "RegisteredNPC",
@@ -5009,22 +4992,7 @@ local PVECombat = (function()
 
 	local cfg = {
 		AutoFarm = false,
-		FarmPriority = "Boss First",
-		FarmDistance = 5.5,
-		FarmHeight = 0,
-		AutoM1 = true,
-		AutoCollectDrops = true,
-		AutoUseSkills = false,
-		AutoUseGear = true,
 		AutoAwaken = false,
-		AutoAwakenBossOnly = true,
-		LowHpEvade = false,
-		LowHpThreshold = 35,
-		LowHpResumeThreshold = 75,
-		AirEvadeCDM1 = false,
-		AirEvadeMode = "Weave Up (Post-M1 / CD)",
-		AirEvadeStun = false,
-		AirEvadeHeight = 32,
 	}
 
 	local rt = {
@@ -5138,12 +5106,7 @@ local PVECombat = (function()
 	end
 
 	local function anyFeatureEnabled(): boolean
-		return cfg.AutoFarm
-			or cfg.AutoUseSkills
-			or cfg.AutoAwaken
-			or cfg.LowHpEvade
-			or cfg.AirEvadeCDM1
-			or cfg.AirEvadeStun
+		return cfg.AutoFarm or cfg.AutoAwaken
 	end
 
 	local function isInLiveRunOrCombat(): boolean
@@ -5351,11 +5314,6 @@ local PVECombat = (function()
 			if a.isBurrowed ~= b.isBurrowed then
 				return not a.isBurrowed
 			end
-			if cfg.FarmPriority == "Boss First" and a.isBoss ~= b.isBoss then
-				return a.isBoss
-			elseif cfg.FarmPriority == "Mobs First" and a.isBoss ~= b.isBoss then
-				return not a.isBoss
-			end
 			return a.dist < b.dist
 		end)
 		return candidates[1]
@@ -5422,10 +5380,7 @@ local PVECombat = (function()
 	end
 
 	local function handleAwaken(isBossStage: boolean)
-		if not cfg.AutoAwaken then
-			return
-		end
-		if cfg.AutoAwakenBossOnly and not isBossStage then
+		if not cfg.AutoAwaken or not isBossStage then
 			return
 		end
 		local now = os.clock()
@@ -5465,7 +5420,7 @@ local PVECombat = (function()
 	end
 
 	local function handleSkillsAndGear()
-		if not cfg.AutoUseSkills then
+		if not cfg.AutoFarm then
 			return
 		end
 		local now = os.clock()
@@ -5543,7 +5498,7 @@ local PVECombat = (function()
 			end
 		end
 
-		if cfg.AutoUseGear and ac and type(ac.ActivateAbility) == "function" then
+		if cfg.AutoFarm and ac and type(ac.ActivateAbility) == "function" then
 			local ag = GameBridge:GetSharedData("PVE/AugmentGear")
 			local gearAttr = (type(ag) == "table" and ag.Attribute) or "GearOverride"
 			local gearAb = (LocalPlayer and LocalPlayer:GetAttribute(gearAttr) ~= nil and type(ag) == "table" and ag.Ability)
@@ -5563,7 +5518,7 @@ local PVECombat = (function()
 	end
 
 	local function tryCollectBestDrop(myPos: Vector3, hrp: BasePart, hpPct: number): boolean
-		if not cfg.AutoCollectDrops or (os.clock() - rt.lastDropTryAt) < 1.0 then
+		if not cfg.AutoFarm or (os.clock() - rt.lastDropTryAt) < 1.0 then
 			return false
 		end
 		local dropsFolder = Workspace:FindFirstChild("PVENPCDrops")
@@ -5658,8 +5613,8 @@ local PVECombat = (function()
 		local stunned, stunCode = isStunnedNow()
 		if stunned then
 			rt.lastStunLabel = stunCode
-			if cfg.AirEvadeStun then
-				rt.stunEvadeUntil = math.max(rt.stunEvadeUntil, now + 0.95)
+			if cfg.AutoFarm then
+				rt.stunEvadeUntil = math.max(rt.stunEvadeUntil, now + STUN_EVADE_SEC)
 			end
 		end
 		local allCd, readyCnt, totalCnt = evaluateCooldownState()
@@ -5667,12 +5622,11 @@ local PVECombat = (function()
 		rt.readySkillsCount = readyCnt
 		rt.totalSkillsCount = totalCnt
 
-		local resumeAt = math.max(cfg.LowHpResumeThreshold, cfg.LowHpThreshold + 10)
-		if cfg.LowHpEvade then
-			if not rt.inLowHpRetreat and hpPct <= cfg.LowHpThreshold then
+		if cfg.AutoFarm then
+			if not rt.inLowHpRetreat and hpPct <= LOW_HP_RETREAT_PCT then
 				rt.inLowHpRetreat = true
 				rt.lastAction = string.format("Low HP (%.0f%%) -> Retreating!", hpPct)
-			elseif rt.inLowHpRetreat and hpPct >= resumeAt then
+			elseif rt.inLowHpRetreat and hpPct >= LOW_HP_RESUME_PCT then
 				rt.inLowHpRetreat = false
 				rt.lastAction = string.format("HP Recovered (%.0f%%) -> Resuming!", hpPct)
 			end
@@ -5693,27 +5647,23 @@ local PVECombat = (function()
 		local anchorPos = (target and target.root.Position) or (cfg.AutoFarm and rt.lastAnchorPos) or hrp.Position
 		local groundY = sampleArenaGroundY(anchorPos, char, target and target.model or nil)
 
-		local stayStunAir = cfg.AirEvadeStun and (now < rt.stunEvadeUntil)
+		local stayStunAir = cfg.AutoFarm and (now < rt.stunEvadeUntil)
 		local weaveTriggered = false
-		if cfg.AirEvadeCDM1 and target and not target.isBurrowed and allCd then
-			if cfg.AirEvadeMode == "Stay High On Skill CD" then
-				weaveTriggered = true
-			elseif cfg.AirEvadeMode == "Weave Up (Post-M1 / CD)" then
-				if rt.inAirWeave then
-					if now < rt.airWeaveUntil then
-						weaveTriggered = true
-					else
-						rt.inAirWeave = false
-						rt.m1ComboStartAt = now
-					end
-				elseif (rt.m1Active or attackingNow) and rt.m1ComboStartAt > 0 and (now - rt.m1ComboStartAt) >= 1.1 then
-					rt.inAirWeave = true
-					rt.airWeaveUntil = now + 0.95
+		if cfg.AutoFarm and target and not target.isBurrowed and allCd then
+			if rt.inAirWeave then
+				if now < rt.airWeaveUntil then
 					weaveTriggered = true
-					rt.lastAction = "Post-M1/CD Air Weave"
+				else
+					rt.inAirWeave = false
+					rt.m1ComboStartAt = now
 				end
+			elseif (rt.m1Active or attackingNow) and rt.m1ComboStartAt > 0 and (now - rt.m1ComboStartAt) >= 1.0 then
+				rt.inAirWeave = true
+				rt.airWeaveUntil = now + CD_WEAVE_SEC
+				weaveTriggered = true
+				rt.lastAction = "Post-M1/CD Air Weave"
 			end
-		elseif not allCd then
+		elseif not allCd or not cfg.AutoFarm then
 			rt.inAirWeave = false
 		end
 
@@ -5721,14 +5671,14 @@ local PVECombat = (function()
 			if rt.m1Active then
 				setM1State(false)
 			end
-			local bonusY = rt.inLowHpRetreat and math.max(cfg.AirEvadeHeight + 16, 46) or cfg.AirEvadeHeight
+			local bonusY = rt.inLowHpRetreat and LOW_HP_HOVER_HEIGHT or AIR_EVADE_HEIGHT
 			local hoverPos = Vector3.new(anchorPos.X, groundY + bonusY, anchorPos.Z)
 			local lookTarget = Vector3.new(anchorPos.X + 0.01, hoverPos.Y, anchorPos.Z + 1)
 			teleportZeroVel(hrp, CFrame.lookAt(hoverPos, lookTarget), true)
 			if manualEvading then
 				rt.modeLabel = "Manual Air Evade"
 			elseif rt.inLowHpRetreat then
-				rt.modeLabel = string.format("Low-HP Regen (%.0f%% -> %d%%)", hpPct, resumeAt)
+				rt.modeLabel = string.format("Low-HP Regen (%.0f%% -> %d%%)", hpPct, LOW_HP_RESUME_PCT)
 			elseif stayStunAir then
 				rt.modeLabel = "Stun Escape (" .. (rt.lastStunLabel ~= "" and rt.lastStunLabel or "Stun") .. ")"
 			else
@@ -5747,13 +5697,10 @@ local PVECombat = (function()
 			if rt.lastHoverActive then
 				destroyHoverStabilizer()
 			end
-			if cfg.AutoUseSkills and target then
-				handleSkillsAndGear()
-				rt.modeLabel = "Auto Skills (Manual Move)"
-			elseif cfg.AutoFarm and not target then
+			if cfg.AutoFarm and not target then
 				rt.modeLabel = "Waiting for Enemies"
 			else
-				rt.modeLabel = cfg.AutoAwaken and "Standby (Auto Awaken)" or "Standby"
+				rt.modeLabel = cfg.AutoAwaken and "Standby (Boss Awaken Ready)" or "Standby"
 			end
 			return
 		end
@@ -5781,21 +5728,16 @@ local PVECombat = (function()
 			flatLook = flatLook.Unit
 		end
 
-		local yOffset = cfg.FarmHeight
-		if cfg.AirEvadeCDM1 and cfg.AirEvadeMode == "Aerial Offset (+8 Studs)" and allCd then
-			yOffset = math.max(yOffset, 8)
-		end
-
-		local destPos = tPos - flatLook * cfg.FarmDistance + Vector3.new(0, yOffset, 0)
+		local destPos = tPos - flatLook * FARM_DISTANCE + Vector3.new(0, FARM_HEIGHT, 0)
 		local floorGuard = groundY + 2.5
-		if destPos.Y < floorGuard and yOffset >= 0 then
+		if destPos.Y < floorGuard then
 			destPos = Vector3.new(destPos.X, floorGuard, destPos.Z)
 		end
 		local aimAt = Vector3.new(tPos.X, destPos.Y, tPos.Z)
 		if (aimAt - destPos).Magnitude < 0.1 then
 			aimAt = destPos + flatLook
 		end
-		teleportZeroVel(hrp, CFrame.lookAt(destPos, aimAt), yOffset >= 2)
+		teleportZeroVel(hrp, CFrame.lookAt(destPos, aimAt), false)
 
 		handleSkillsAndGear()
 		local castingNow = false
@@ -5803,9 +5745,9 @@ local PVECombat = (function()
 		if ac and ac.CastingAbility then
 			castingNow = true
 		end
-		if cfg.AutoM1 and not castingNow and (os.clock() - rt.lastSkillTryAt) >= 0.16 then
+		if not castingNow and (os.clock() - rt.lastSkillTryAt) >= 0.16 then
 			if (hrp.Position - tPos).Magnitude <= 18 then
-				setM1State(true, hum.FloorMaterial == Enum.Material.Air or yOffset >= 2)
+				setM1State(true, hum.FloorMaterial == Enum.Material.Air)
 			end
 		end
 		rt.modeLabel = target.isBoss and "Fighting Boss" or "Farming Mobs"
@@ -6092,60 +6034,22 @@ local PVECombat = (function()
 		bindRuntimeLoops()
 	end
 
-	function CombatMod:GetPriorityOptions(): { string }
-		return PRIORITY_OPTIONS
-	end
-
-	function CombatMod:GetAirEvadeModes(): { string }
-		return AIR_EVADE_MODES
-	end
-
 	function CombatMod:SetAutoFarm(b: boolean)
 		cfg.AutoFarm = b == true
 		if cfg.AutoFarm then
 			bindRuntimeLoops()
-		elseif rt.m1Active then
-			setM1State(false)
+		else
+			rt.inLowHpRetreat = false
+			rt.inAirWeave = false
+			rt.stunEvadeUntil = 0
+			rt.manualEvadeUntil = 0
+			if rt.m1Active then
+				setM1State(false)
+			end
 			if rt.lastHoverActive then
 				destroyHoverStabilizer()
 			end
 		end
-	end
-
-	function CombatMod:SetFarmPriority(mode: string)
-		if table.find(PRIORITY_OPTIONS, mode) then
-			cfg.FarmPriority = mode
-		end
-	end
-
-	function CombatMod:SetFarmDistance(val: number)
-		cfg.FarmDistance = math.clamp(tonumber(val) or 5.5, 2, 14)
-	end
-
-	function CombatMod:SetFarmHeight(val: number)
-		cfg.FarmHeight = math.clamp(tonumber(val) or 0, -4, 14)
-	end
-
-	function CombatMod:SetAutoM1(b: boolean)
-		cfg.AutoM1 = b == true
-		if not cfg.AutoM1 and rt.m1Active then
-			setM1State(false)
-		end
-	end
-
-	function CombatMod:SetAutoCollectDrops(b: boolean)
-		cfg.AutoCollectDrops = b == true
-	end
-
-	function CombatMod:SetAutoUseSkills(b: boolean)
-		cfg.AutoUseSkills = b == true
-		if cfg.AutoUseSkills then
-			bindRuntimeLoops()
-		end
-	end
-
-	function CombatMod:SetAutoUseGear(b: boolean)
-		cfg.AutoUseGear = b == true
 	end
 
 	function CombatMod:SetAutoAwaken(b: boolean)
@@ -6153,70 +6057,6 @@ local PVECombat = (function()
 		if cfg.AutoAwaken then
 			bindRuntimeLoops()
 		end
-	end
-
-	function CombatMod:SetAutoAwakenBossOnly(b: boolean)
-		cfg.AutoAwakenBossOnly = b == true
-	end
-
-	function CombatMod:SetLowHpEvade(b: boolean)
-		cfg.LowHpEvade = b == true
-		if cfg.LowHpEvade then
-			bindRuntimeLoops()
-		else
-			rt.inLowHpRetreat = false
-		end
-	end
-
-	function CombatMod:SetLowHpThreshold(pct: number)
-		cfg.LowHpThreshold = math.clamp(math.round(tonumber(pct) or 35), 10, 75)
-	end
-
-	function CombatMod:SetLowHpResumeThreshold(pct: number)
-		cfg.LowHpResumeThreshold = math.clamp(math.round(tonumber(pct) or 75), 35, 98)
-	end
-
-	function CombatMod:SetAirEvadeCDM1(b: boolean)
-		cfg.AirEvadeCDM1 = b == true
-		if cfg.AirEvadeCDM1 then
-			bindRuntimeLoops()
-		else
-			rt.inAirWeave = false
-		end
-	end
-
-	function CombatMod:SetAirEvadeMode(mode: string)
-		if table.find(AIR_EVADE_MODES, mode) then
-			cfg.AirEvadeMode = mode
-		end
-	end
-
-	function CombatMod:SetAirEvadeStun(b: boolean)
-		cfg.AirEvadeStun = b == true
-		if cfg.AirEvadeStun then
-			bindRuntimeLoops()
-		else
-			rt.stunEvadeUntil = 0
-		end
-	end
-
-	function CombatMod:SetAirEvadeHeight(h: number)
-		cfg.AirEvadeHeight = math.clamp(math.round(tonumber(h) or 32), 14, 70)
-	end
-
-	function CombatMod:TriggerEvadeUpOnce(): (boolean, string)
-		bindRuntimeLoops()
-		local char, hrp, hum = GameBridge:GetCharacterParts()
-		if not char or not hrp or not hum or hum.Health <= 0 then
-			return false, "Character not ready"
-		end
-		setM1State(false)
-		rt.manualEvadeUntil = os.clock() + 1.8
-		local groundY = sampleArenaGroundY(hrp.Position, char, nil)
-		local hoverPos = Vector3.new(hrp.Position.X, groundY + cfg.AirEvadeHeight, hrp.Position.Z)
-		teleportZeroVel(hrp, CFrame.new(hoverPos) * hrp.CFrame.Rotation, true)
-		rt.lastAction = string.format("Evaded +%d studs", cfg.AirEvadeHeight)
-		return true, rt.lastAction
 	end
 
 	function CombatMod:GetStatusText(): string
@@ -6228,7 +6068,7 @@ local PVECombat = (function()
 		local isBossStage = (PVERun:IsBossWave() == true) or rt.bossAliveNow
 		local awStr = awAct
 			and "ACTIVE"
-			or ((cfg.AutoAwaken and cfg.AutoAwakenBossOnly and awPct >= 100 and not isBossStage) and "100% (Wait Boss)" or string.format("%d%%", math.round(awPct)))
+			or ((cfg.AutoAwaken and awPct >= 100 and not isBossStage) and "100% (Wait Boss)" or string.format("%d%%", math.round(awPct)))
 		local skStr = rt.totalSkillsCount > 0 and string.format("%d/%d Ready", rt.readySkillsCount, rt.totalSkillsCount) or "Unbound"
 		local dec = PVERun:GetRunDecision()
 		local snap = PVERun:GetRunSnapshot()
@@ -6236,7 +6076,7 @@ local PVECombat = (function()
 			or (snap and tostring(snap.lifecycle or "Active"))
 			or "No Run"
 		return string.format(
-			"State: %s | Run: %s | HP: %s | Awaken: %s\nTarget: %s (%s)\nSkills: %s | Last: %s",
+			"State: %s | Run: %s | HP: %s | Awaken: %s\nTarget (Nearest): %s (%s) | Skills: %s\nSmart Farm: M1 + Skills + Gear + Drops + Regen (<%d%% -> %d%%) + Stun/CD Evade | Last: %s",
 			rt.modeLabel,
 			runStr,
 			hpStr,
@@ -6244,38 +6084,16 @@ local PVECombat = (function()
 			rt.targetName,
 			rt.targetHpText,
 			skStr,
+			LOW_HP_RETREAT_PCT,
+			LOW_HP_RESUME_PCT,
 			rt.lastAction
-		)
-	end
-
-	function CombatMod:GetEvadeStatusText(): string
-		local _, hrp, hum = GameBridge:GetCharacterParts()
-		local hpStr = hum and string.format("%.0f%%", (hum.Health / math.max(hum.MaxHealth, 1)) * 100) or "N/A"
-		local yStr = hrp and string.format("%.1f", hrp.Position.Y) or "-"
-		return string.format(
-			"Mode: %s | HP: %s | Y: %s\nLow-HP Retreat: %s (<%d%% -> %d%%) | Stun Escape: %s (%s)\nSkill-CD/M1 Evade: %s [%s] | Hover Height: +%d y",
-			rt.modeLabel,
-			hpStr,
-			yStr,
-			cfg.LowHpEvade and "ON" or "OFF",
-			cfg.LowHpThreshold,
-			math.max(cfg.LowHpResumeThreshold, cfg.LowHpThreshold + 10),
-			cfg.AirEvadeStun and "ON" or "OFF",
-			rt.lastStunLabel ~= "" and rt.lastStunLabel or "None",
-			cfg.AirEvadeCDM1 and "ON" or "OFF",
-			cfg.AirEvadeMode,
-			cfg.AirEvadeHeight
 		)
 	end
 
 	function CombatMod:Destroy()
 		rt.destroyed = true
 		cfg.AutoFarm = false
-		cfg.AutoUseSkills = false
 		cfg.AutoAwaken = false
-		cfg.LowHpEvade = false
-		cfg.AirEvadeCDM1 = false
-		cfg.AirEvadeStun = false
 		setM1State(false)
 		destroyHoverStabilizer()
 		if rt.camLockBound then
@@ -6382,57 +6200,15 @@ local function delfile(path: string)
 	end
 end
 
-local TOGGLE_KEY_OPTIONS = {
-	"RightShift",
-	"Insert",
-	"RightControl",
-	"F4",
-	"F6",
-	"Home",
-	"End",
-	"BackSlash",
-}
-
-local function resolveToggleKeyEnum(keyName: any): Enum.KeyCode
-	if type(keyName) == "string" and keyName ~= "" then
-		local okK, kc = pcall(function()
-			return (Enum.KeyCode :: any)[keyName]
-		end)
-		if okK and typeof(kc) == "EnumItem" and kc.EnumType == Enum.KeyCode then
-			return kc
-		end
-	end
-	return Enum.KeyCode.RightShift
-end
-
 local function getDefaultFeatureStates()
 	return {
 		AutoFarm = false,
-		FarmPriority = "Boss First",
-		FarmDistance = 5.5,
-		FarmHeight = 0,
-		AutoM1 = true,
-		AutoCollectDrops = true,
-		AutoUseSkills = false,
-		AutoUseGear = true,
 		AutoAwaken = false,
-		AutoAwakenBossOnly = true,
-		LowHpEvade = false,
-		LowHpThreshold = 35,
-		LowHpResumeThreshold = 75,
-		AirEvadeCDM1 = false,
-		AirEvadeMode = "Weave Up (Post-M1 / CD)",
-		AirEvadeStun = false,
-		AirEvadeHeight = 32,
 		AutoReplay = false,
 		AutoPickAugment = false,
-		AutoAugmentGemFirst = true,
-		AutoAugmentHealPct = 30,
 		AutoIntroSkip = false,
 		AutoRevive = false,
-		LowEndMode = false,
 		AntiAFK = true,
-		ToggleKey = "RightShift",
 	}
 end
 
@@ -6440,21 +6216,11 @@ local featureStates = getDefaultFeatureStates()
 
 local TOGGLE_FEATURE_ORDER = {
 	"AutoFarm",
-	"AutoM1",
-	"AutoCollectDrops",
-	"AutoUseSkills",
-	"AutoUseGear",
 	"AutoAwaken",
-	"AutoAwakenBossOnly",
-	"LowHpEvade",
-	"AirEvadeCDM1",
-	"AirEvadeStun",
 	"AutoReplay",
 	"AutoPickAugment",
-	"AutoAugmentGemFirst",
 	"AutoIntroSkip",
 	"AutoRevive",
-	"LowEndMode",
 	"AntiAFK",
 }
 
@@ -6462,40 +6228,19 @@ local _isResetting = false
 local workspaceFolderInitialized = false
 local mirrorRestoreCount = 0
 local monitorActive = true
-local pendingWorkspaceSync = false
 
 local uiControls: { [string]: any } = {}
 local combStatusPara: any
-local evadeStatusPara: any
 local runStatusPara: any
 
 local function applyFeatureStatesToModules()
 	PVECombat:SetAutoFarm(featureStates.AutoFarm)
-	PVECombat:SetFarmPriority(featureStates.FarmPriority)
-	PVECombat:SetFarmDistance(featureStates.FarmDistance)
-	PVECombat:SetFarmHeight(featureStates.FarmHeight)
-	PVECombat:SetAutoM1(featureStates.AutoM1)
-	PVECombat:SetAutoCollectDrops(featureStates.AutoCollectDrops)
-	PVECombat:SetAutoUseSkills(featureStates.AutoUseSkills)
-	PVECombat:SetAutoUseGear(featureStates.AutoUseGear)
 	PVECombat:SetAutoAwaken(featureStates.AutoAwaken)
-	PVECombat:SetAutoAwakenBossOnly(featureStates.AutoAwakenBossOnly)
-	PVECombat:SetLowHpEvade(featureStates.LowHpEvade)
-	PVECombat:SetLowHpThreshold(featureStates.LowHpThreshold)
-	PVECombat:SetLowHpResumeThreshold(featureStates.LowHpResumeThreshold)
-	PVECombat:SetAirEvadeCDM1(featureStates.AirEvadeCDM1)
-	PVECombat:SetAirEvadeMode(featureStates.AirEvadeMode)
-	PVECombat:SetAirEvadeStun(featureStates.AirEvadeStun)
-	PVECombat:SetAirEvadeHeight(featureStates.AirEvadeHeight)
 
 	PVERun:SetAutoReplay(featureStates.AutoReplay)
 	PVERun:SetAutoPickAugment(featureStates.AutoPickAugment)
-	PVERun:SetAutoAugmentGemFirst(featureStates.AutoAugmentGemFirst)
-	PVERun:SetAutoAugmentHealPct(featureStates.AutoAugmentHealPct)
 	PVERun:SetAutoIntroSkip(featureStates.AutoIntroSkip)
 	PVERun:SetAutoRevive(featureStates.AutoRevive)
-
-	ZeroSnowUI:SetLowEndMode(featureStates.LowEndMode)
 end
 
 local function loadPersistedFeatures()
@@ -6518,26 +6263,7 @@ local function loadPersistedFeatures()
 		local v = saved[k]
 		if type(defVal) == "boolean" and type(v) == "boolean" then
 			featureStates[k] = v
-		elseif type(defVal) == "number" and type(v) == "number" then
-			featureStates[k] = v
-		elseif type(defVal) == "string" and type(v) == "string" and v ~= "" then
-			featureStates[k] = v
 		end
-	end
-	featureStates.FarmDistance = math.clamp(math.round(featureStates.FarmDistance * 2) / 2, 2, 14)
-	featureStates.FarmHeight = math.clamp(math.round(featureStates.FarmHeight), -4, 14)
-	featureStates.LowHpThreshold = math.clamp(math.round(featureStates.LowHpThreshold), 10, 75)
-	featureStates.LowHpResumeThreshold = math.clamp(math.round(featureStates.LowHpResumeThreshold), 35, 98)
-	featureStates.AirEvadeHeight = math.clamp(math.round(featureStates.AirEvadeHeight), 14, 70)
-	featureStates.AutoAugmentHealPct = math.clamp(math.round(featureStates.AutoAugmentHealPct), 0, 80)
-	if not table.find(PVECombat:GetPriorityOptions(), featureStates.FarmPriority) then
-		featureStates.FarmPriority = "Boss First"
-	end
-	if not table.find(PVECombat:GetAirEvadeModes(), featureStates.AirEvadeMode) then
-		featureStates.AirEvadeMode = "Weave Up (Post-M1 / CD)"
-	end
-	if not table.find(TOGGLE_KEY_OPTIONS, featureStates.ToggleKey) then
-		featureStates.ToggleKey = "RightShift"
 	end
 end
 
@@ -6559,7 +6285,7 @@ end
 local Window = ZeroSnowUI:CreateWindow({
 	Name = "ZeroSnowPVE",
 	Subtitle = "PVE Auto & Combat",
-	ToggleKey = resolveToggleKeyEnum(featureStates.ToggleKey),
+	ToggleKey = Enum.KeyCode.RightShift,
 	DisplayOrder = 510,
 })
 
@@ -6585,7 +6311,6 @@ local function syncInGameWorkspaceMirror(activeCount: number)
 		end
 		mirror:SetAttribute("Hub", "ZeroSnowPVE")
 		mirror:SetAttribute("ActiveCount", activeCount)
-		mirror:SetAttribute("ToggleKey", tostring(featureStates.ToggleKey or "RightShift"))
 
 		local enabledSub = mirror:FindFirstChild("EnabledFeatures")
 		if not enabledSub then
@@ -6674,19 +6399,6 @@ local function syncWorkspaceFolderState()
 	writefile("ZeroSnowPVE/README_STATUS.txt", table.concat(readmeLines, "\n") .. "\n")
 end
 
-local function scheduleWorkspaceSync()
-	if pendingWorkspaceSync then
-		return
-	end
-	pendingWorkspaceSync = true
-	task.delay(0.25, function()
-		pendingWorkspaceSync = false
-		if monitorActive and not _isResetting then
-			syncWorkspaceFolderState()
-		end
-	end)
-end
-
 local function initWorkspaceFolder()
 	if hasExecFs then
 		makefolder("ZeroSnowPVE")
@@ -6725,9 +6437,8 @@ local function buildTabSafe(Tab: any, tabName: string, builder: (any) -> ())
 	end
 end
 
--- Pre-create all 4 tabs before building content
+-- Pre-create all 3 tabs before building content
 local tabCombat = Window:CreateTab("Combat & Farm")
-local tabEvade = Window:CreateTab("Evade & Survival")
 local tabCards = Window:CreateTab("Cards & Replay")
 local tabSettings = Window:CreateTab("Settings")
 
@@ -6744,11 +6455,11 @@ buildTabSafe(tabCombat, "Combat & Farm", function(Tab)
 		AccentColor = COLOR_WARN,
 	})
 
-	Tab:CreateSection("Auto Farm (Mobs & Bosses)")
+	Tab:CreateSection("Auto Farm & Boss Awaken")
 
 	uiControls.AutoFarm = Tab:CreateToggle({
-		Name = "Auto Farm Mobs & Bosses",
-		Description = "Auto teleports behind PVE enemies and clears waves continuously",
+		Name = "Auto Farm (Mobs & Bosses)",
+		Description = "Nearest target + auto M1/Skills/Gear/Drops + Low-HP Regen & Stun/CD Air-Evade",
 		CurrentValue = featureStates.AutoFarm,
 		Callback = function(on: boolean)
 			if _isResetting then return end
@@ -6760,101 +6471,9 @@ buildTabSafe(tabCombat, "Combat & Farm", function(Tab)
 		end,
 	})
 
-	uiControls.FarmPriorityDropdown = Tab:CreateDropdown({
-		Name = "Target Priority",
-		Options = PVECombat:GetPriorityOptions(),
-		CurrentOption = featureStates.FarmPriority,
-		Callback = function(opt: string)
-			if _isResetting then return end
-			featureStates.FarmPriority = opt
-			PVECombat:SetFarmPriority(opt)
-			scheduleWorkspaceSync()
-			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
-		end,
-	})
-
-	uiControls.FarmDistanceSlider = Tab:CreateSlider({
-		Name = "Attack Distance",
-		Range = { 2, 14 },
-		Increment = 0.5,
-		Suffix = " st",
-		CurrentValue = featureStates.FarmDistance,
-		Callback = function(val: number)
-			if _isResetting then return end
-			featureStates.FarmDistance = val
-			PVECombat:SetFarmDistance(val)
-			scheduleWorkspaceSync()
-		end,
-	})
-
-	uiControls.FarmHeightSlider = Tab:CreateSlider({
-		Name = "Vertical Offset",
-		Range = { -4, 14 },
-		Increment = 1,
-		Suffix = " y",
-		CurrentValue = featureStates.FarmHeight,
-		Callback = function(val: number)
-			if _isResetting then return end
-			featureStates.FarmHeight = val
-			PVECombat:SetFarmHeight(val)
-			scheduleWorkspaceSync()
-		end,
-	})
-
-	uiControls.AutoM1 = Tab:CreateToggle({
-		Name = "Auto Light Attack (M1)",
-		Description = "Standard server M1 cadence while farming (Fast Attack is server-capped)",
-		CurrentValue = featureStates.AutoM1,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.AutoM1 = (on == true)
-			PVECombat:SetAutoM1(on)
-			syncWorkspaceFolderState()
-		end,
-	})
-
-	uiControls.AutoCollectDrops = Tab:CreateToggle({
-		Name = "Auto Collect NPC Drops",
-		Description = "Collects Medpack, Soda, SpeedBoots & Wellspring drops in PVE arenas",
-		CurrentValue = featureStates.AutoCollectDrops,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.AutoCollectDrops = (on == true)
-			PVECombat:SetAutoCollectDrops(on)
-			syncWorkspaceFolderState()
-		end,
-	})
-
-	Tab:CreateSection("Skills & Awakening")
-
-	uiControls.AutoUseSkills = Tab:CreateToggle({
-		Name = "Auto Use Skills (Slots 1-4)",
-		Description = "Activates hotbar abilities when off cooldown & releases Charge skills",
-		CurrentValue = featureStates.AutoUseSkills,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.AutoUseSkills = (on == true)
-			PVECombat:SetAutoUseSkills(on)
-			syncWorkspaceFolderState()
-			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
-		end,
-	})
-
-	uiControls.AutoUseGear = Tab:CreateToggle({
-		Name = "Auto Use PVE Gear",
-		Description = "Activates equipped Gear / Augment Gear when ready",
-		CurrentValue = featureStates.AutoUseGear,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.AutoUseGear = (on == true)
-			PVECombat:SetAutoUseGear(on)
-			syncWorkspaceFolderState()
-		end,
-	})
-
 	uiControls.AutoAwaken = Tab:CreateToggle({
-		Name = "Auto Awaken (Full Bar)",
-		Description = "Activates Awakening when gauge reaches 100% (respects Boss-Stage lock below)",
+		Name = "Auto Awaken (Boss Only)",
+		Description = "Holds 100% Awakening on mob waves; activates automatically on Boss wave / Boss",
 		CurrentValue = featureStates.AutoAwaken,
 		Callback = function(on: boolean)
 			if _isResetting then return end
@@ -6864,162 +6483,24 @@ buildTabSafe(tabCombat, "Combat & Farm", function(Tab)
 			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
 		end,
 	})
-
-	uiControls.AutoAwakenBossOnly = Tab:CreateToggle({
-		Name = "Awaken Only At Boss Stage",
-		Description = "Holds 100% Awakening across normal waves until Boss wave / live Boss appears",
-		CurrentValue = featureStates.AutoAwakenBossOnly,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.AutoAwakenBossOnly = (on == true)
-			PVECombat:SetAutoAwakenBossOnly(on)
-			syncWorkspaceFolderState()
-			combStatusPara:Set({ Content = PVECombat:GetStatusText() })
-		end,
-	})
 end)
 
 --====================================================
--- TAB 2: EVADE & SURVIVAL
---====================================================
-buildTabSafe(tabEvade, "Evade & Survival", function(Tab)
-	evadeStatusPara = Tab:CreateParagraph({
-		Title = "Air-Evade & Regen Telemetry",
-		Content = PVECombat:GetEvadeStatusText(),
-		MinHeight = 82,
-		AccentColor = COLOR_INFO,
-	})
-
-	Tab:CreateSection("Low-HP Retreat & Regen")
-
-	uiControls.LowHpEvade = Tab:CreateToggle({
-		Name = "Low-HP Air Retreat & Regen",
-		Description = "Teleports high above arena to dodge damage until HP recovers",
-		CurrentValue = featureStates.LowHpEvade,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.LowHpEvade = (on == true)
-			PVECombat:SetLowHpEvade(on)
-			syncWorkspaceFolderState()
-			evadeStatusPara:Set({ Content = PVECombat:GetEvadeStatusText() })
-		end,
-	})
-
-	uiControls.LowHpThresholdSlider = Tab:CreateSlider({
-		Name = "Retreat Below HP %",
-		Range = { 10, 75 },
-		Increment = 5,
-		Suffix = "%",
-		CurrentValue = featureStates.LowHpThreshold,
-		Callback = function(val: number)
-			if _isResetting then return end
-			featureStates.LowHpThreshold = val
-			PVECombat:SetLowHpThreshold(val)
-			scheduleWorkspaceSync()
-			evadeStatusPara:Set({ Content = PVECombat:GetEvadeStatusText() })
-		end,
-	})
-
-	uiControls.LowHpResumeSlider = Tab:CreateSlider({
-		Name = "Resume Combat At HP %",
-		Range = { 35, 98 },
-		Increment = 5,
-		Suffix = "%",
-		CurrentValue = featureStates.LowHpResumeThreshold,
-		Callback = function(val: number)
-			if _isResetting then return end
-			featureStates.LowHpResumeThreshold = val
-			PVECombat:SetLowHpResumeThreshold(val)
-			scheduleWorkspaceSync()
-			evadeStatusPara:Set({ Content = PVECombat:GetEvadeStatusText() })
-		end,
-	})
-
-	Tab:CreateSection("Air-Evade (CD / M1 / Stun)")
-
-	uiControls.AirEvadeCDM1 = Tab:CreateToggle({
-		Name = "Air-Evade On Skills CD / M1",
-		Description = "Flies upward when all skills are on cooldown or after M1 bursts",
-		CurrentValue = featureStates.AirEvadeCDM1,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.AirEvadeCDM1 = (on == true)
-			PVECombat:SetAirEvadeCDM1(on)
-			syncWorkspaceFolderState()
-			evadeStatusPara:Set({ Content = PVECombat:GetEvadeStatusText() })
-		end,
-	})
-
-	uiControls.AirEvadeModeDropdown = Tab:CreateDropdown({
-		Name = "CD / M1 Evade Mode",
-		Options = PVECombat:GetAirEvadeModes(),
-		CurrentOption = featureStates.AirEvadeMode,
-		Callback = function(opt: string)
-			if _isResetting then return end
-			featureStates.AirEvadeMode = opt
-			PVECombat:SetAirEvadeMode(opt)
-			scheduleWorkspaceSync()
-			evadeStatusPara:Set({ Content = PVECombat:GetEvadeStatusText() })
-		end,
-	})
-
-	uiControls.AirEvadeStun = Tab:CreateToggle({
-		Name = "Air-Evade On Stun",
-		Description = "Immediately flies upward whenever stunned during M1 / combat",
-		CurrentValue = featureStates.AirEvadeStun,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.AirEvadeStun = (on == true)
-			PVECombat:SetAirEvadeStun(on)
-			syncWorkspaceFolderState()
-			evadeStatusPara:Set({ Content = PVECombat:GetEvadeStatusText() })
-		end,
-	})
-
-	uiControls.AirEvadeHeightSlider = Tab:CreateSlider({
-		Name = "Air-Evade Height",
-		Range = { 14, 70 },
-		Increment = 2,
-		Suffix = " y",
-		CurrentValue = featureStates.AirEvadeHeight,
-		Callback = function(val: number)
-			if _isResetting then return end
-			featureStates.AirEvadeHeight = val
-			PVECombat:SetAirEvadeHeight(val)
-			scheduleWorkspaceSync()
-			evadeStatusPara:Set({ Content = PVECombat:GetEvadeStatusText() })
-		end,
-	})
-
-	Tab:CreateButton({
-		Name = "Evade Up Now",
-		Description = "Immediately lifts character safely above arena ground",
-		AccentColor = COLOR_INFO,
-		BadgeText = "Up",
-		Callback = function()
-			local ok, msg = PVECombat:TriggerEvadeUpOnce()
-			evadeStatusPara:Set({ Content = PVECombat:GetEvadeStatusText() })
-			notify("Air-Evade", msg, ok and COLOR_OK or COLOR_WARN, 2)
-		end,
-	})
-end)
-
---====================================================
--- TAB 3: CARDS & REPLAY
+-- TAB 2: CARDS & REPLAY
 --====================================================
 buildTabSafe(tabCards, "Cards & Replay", function(Tab)
 	runStatusPara = Tab:CreateParagraph({
-		Title = "Run State, Cards & Replay Status",
+		Title = "Run State, Cards & Replay",
 		Content = PVERun:GetStatusText(),
 		MinHeight = 82,
 		AccentColor = COLOR_PURPLE,
 	})
 
-	Tab:CreateSection("Auto Replay")
+	Tab:CreateSection("Auto Replay & Card Picker")
 
 	uiControls.AutoReplay = Tab:CreateToggle({
 		Name = "Auto Replay (Win or Loss)",
-		Description = "After Boss / run ends, waits for the Summary Menu then votes Replay (Win & Loss)",
+		Description = "Waits for the Summary Menu after Boss / Run ends then votes Replay (Win & Loss)",
 		CurrentValue = featureStates.AutoReplay,
 		Callback = function(on: boolean)
 			if _isResetting then return end
@@ -7030,11 +6511,9 @@ buildTabSafe(tabCards, "Cards & Replay", function(Tab)
 		end,
 	})
 
-	Tab:CreateSection("Smart Augment Card Picker")
-
 	uiControls.AutoPickAugment = Tab:CreateToggle({
-		Name = "Smart Auto Pick Augment Card",
-		Description = "Scores cards by unowned Index Gems, Agent fit & DPS stats",
+		Name = "Auto Select Best Card",
+		Description = "Smart priority: Unowned Index Gems > Strongest Fit Card > Weakest Card",
 		CurrentValue = featureStates.AutoPickAugment,
 		Callback = function(on: boolean)
 			if _isResetting then return end
@@ -7042,33 +6521,6 @@ buildTabSafe(tabCards, "Cards & Replay", function(Tab)
 			PVERun:SetAutoPickAugment(on)
 			syncWorkspaceFolderState()
 			runStatusPara:Set({ Content = PVERun:GetStatusText() })
-		end,
-	})
-
-	uiControls.AutoAugmentGemFirst = Tab:CreateToggle({
-		Name = "Prioritize Unowned Index Gems",
-		Description = "Prioritizes cards missing from Lobby Augment Index (Prismatic > Gold > Silver)",
-		CurrentValue = featureStates.AutoAugmentGemFirst,
-		Callback = function(on: boolean)
-			if _isResetting then return end
-			featureStates.AutoAugmentGemFirst = (on == true)
-			PVERun:SetAutoAugmentGemFirst(on)
-			syncWorkspaceFolderState()
-			runStatusPara:Set({ Content = PVERun:GetStatusText() })
-		end,
-	})
-
-	uiControls.AutoAugmentHealPctSlider = Tab:CreateSlider({
-		Name = "Emergency Card Heal Below HP %",
-		Range = { 0, 80 },
-		Increment = 5,
-		Suffix = "%",
-		CurrentValue = featureStates.AutoAugmentHealPct,
-		Callback = function(val: number)
-			if _isResetting then return end
-			featureStates.AutoAugmentHealPct = val
-			PVERun:SetAutoAugmentHealPct(val)
-			scheduleWorkspaceSync()
 		end,
 	})
 
@@ -7097,78 +6549,16 @@ buildTabSafe(tabCards, "Cards & Replay", function(Tab)
 			runStatusPara:Set({ Content = PVERun:GetStatusText() })
 		end,
 	})
-
-	Tab:CreateButtonRow({
-		Height = 36,
-		Buttons = {
-			{
-				Text = "Pick Best Card",
-				Color = COLOR_PURPLE,
-				Callback = function()
-					local ok, msg = PVERun:ForcePickBestAugment()
-					runStatusPara:Set({ Content = PVERun:GetStatusText() })
-					notify("Smart Augment", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
-				end,
-			},
-			{
-				Text = "Vote Replay",
-				Color = COLOR_OK,
-				Callback = function()
-					local ok, msg = PVERun:VoteReplay(false)
-					runStatusPara:Set({ Content = PVERun:GetStatusText() })
-					notify("Auto Replay", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
-				end,
-			},
-		},
-	})
-
-	Tab:CreateButtonRow({
-		Height = 36,
-		Buttons = {
-			{
-				Text = "Skip Intro",
-				Color = COLOR_INFO,
-				Callback = function()
-					local ok, msg = PVERun:VoteIntroSkip(false)
-					notify("PVE Run", msg, ok and COLOR_OK or COLOR_WARN, 2)
-				end,
-			},
-			{
-				Text = "Self Revive",
-				Color = COLOR_OK,
-				Callback = function()
-					local ok, msg = PVERun:RequestSelfRevive(false)
-					notify("PVE Run", msg, ok and COLOR_OK or COLOR_WARN, 2)
-				end,
-			},
-			{
-				Text = "Return Lobby",
-				Color = COLOR_WARN,
-				Callback = function()
-					local ok, msg = PVERun:ReturnToPVELobby()
-					notify("PVE Run", msg, ok and COLOR_OK or COLOR_WARN, 2.5)
-				end,
-			},
-		},
-	})
 end)
 
 --====================================================
--- TAB 4: SETTINGS & REFRESH HELPERS
+-- TAB 3: SETTINGS & REFRESH HELPERS
 --====================================================
 local function refreshActiveTabStatus(tabName: string)
 	if tabName == "Combat & Farm" and combStatusPara then
 		combStatusPara:Set({ Content = PVECombat:GetStatusText() })
-	elseif tabName == "Evade & Survival" and evadeStatusPara then
-		evadeStatusPara:Set({ Content = PVECombat:GetEvadeStatusText() })
 	elseif tabName == "Cards & Replay" and runStatusPara then
 		runStatusPara:Set({ Content = PVERun:GetStatusText() })
-	end
-end
-
-local function updateHideButtonLabel(keyName: string)
-	if uiControls.HideMenuBtn and uiControls.HideMenuBtn:IsA("TextButton") then
-		uiControls.HideMenuBtn.Text = "Hide (" .. tostring(keyName) .. ")"
 	end
 end
 
@@ -7184,26 +6574,14 @@ local function resetAllFeaturesToDefault(reason: string?)
 	end
 
 	applyFeatureStatesToModules()
-	Window:SetToggleKey(resolveToggleKeyEnum(featureStates.ToggleKey))
-	updateHideButtonLabel(featureStates.ToggleKey)
 
 	local resetBoolMap = {
 		AutoFarm = false,
-		AutoM1 = true,
-		AutoCollectDrops = true,
-		AutoUseSkills = false,
-		AutoUseGear = true,
 		AutoAwaken = false,
-		AutoAwakenBossOnly = true,
-		LowHpEvade = false,
-		AirEvadeCDM1 = false,
-		AirEvadeStun = false,
 		AutoReplay = false,
 		AutoPickAugment = false,
-		AutoAugmentGemFirst = true,
 		AutoIntroSkip = false,
 		AutoRevive = false,
-		LowEndMode = false,
 		AntiAfkToggle = true,
 	}
 	for ctrlKey, val in pairs(resetBoolMap) do
@@ -7211,16 +6589,6 @@ local function resetAllFeaturesToDefault(reason: string?)
 			uiControls[ctrlKey]:Set(val, true)
 		end
 	end
-
-	if uiControls.FarmDistanceSlider then uiControls.FarmDistanceSlider:Set(5.5, true) end
-	if uiControls.FarmHeightSlider then uiControls.FarmHeightSlider:Set(0, true) end
-	if uiControls.LowHpThresholdSlider then uiControls.LowHpThresholdSlider:Set(35, true) end
-	if uiControls.LowHpResumeSlider then uiControls.LowHpResumeSlider:Set(75, true) end
-	if uiControls.AirEvadeHeightSlider then uiControls.AirEvadeHeightSlider:Set(32, true) end
-	if uiControls.AutoAugmentHealPctSlider then uiControls.AutoAugmentHealPctSlider:Set(30, true) end
-	if uiControls.FarmPriorityDropdown then uiControls.FarmPriorityDropdown:Set(defaults.FarmPriority, true) end
-	if uiControls.AirEvadeModeDropdown then uiControls.AirEvadeModeDropdown:Set(defaults.AirEvadeMode, true) end
-	if uiControls.ToggleKeyDropdown then uiControls.ToggleKeyDropdown:Set(defaults.ToggleKey, true) end
 
 	initWorkspaceFolder()
 	refreshActiveTabStatus(Window:GetActiveTabName())
@@ -7232,7 +6600,7 @@ end
 local unloadAll: () -> ()
 
 buildTabSafe(tabSettings, "Settings", function(Tab)
-	Tab:CreateSection("PVE Hub Settings")
+	Tab:CreateSection("PVE Settings")
 
 	uiControls.AntiAfkToggle = Tab:CreateToggle({
 		Name = "Anti-AFK",
@@ -7243,96 +6611,6 @@ buildTabSafe(tabSettings, "Settings", function(Tab)
 			syncWorkspaceFolderState()
 			notify("Anti-AFK", enabled and "Enabled" or "Disabled", enabled and COLOR_OK or COLOR_ERR, 2)
 		end,
-	})
-
-	uiControls.LowEndMode = Tab:CreateToggle({
-		Name = "Low-End Mode (Instant UI)",
-		Description = "Disables UI tween animations for lower frame overhead",
-		CurrentValue = featureStates.LowEndMode,
-		Callback = function(enabled: boolean)
-			if _isResetting then return end
-			featureStates.LowEndMode = (enabled == true)
-			ZeroSnowUI:SetLowEndMode(enabled)
-			syncWorkspaceFolderState()
-		end,
-	})
-
-	uiControls.ToggleKeyDropdown = Tab:CreateDropdown({
-		Name = "Menu Toggle Key",
-		Options = TOGGLE_KEY_OPTIONS,
-		CurrentOption = featureStates.ToggleKey,
-		Callback = function(keyName: string)
-			if _isResetting then return end
-			featureStates.ToggleKey = keyName
-			Window:SetToggleKey(resolveToggleKeyEnum(keyName))
-			updateHideButtonLabel(keyName)
-			syncWorkspaceFolderState()
-			notify("Toggle Key", "Menu shortcut set to " .. tostring(keyName), COLOR_INFO, 2)
-		end,
-	})
-
-	local navRow = Tab:CreateButtonRow({
-		Height = 36,
-		Buttons = {
-			{
-				Text = "Center Menu",
-				Color = COLOR_INFO,
-				Callback = function()
-					Window:Center()
-				end,
-			},
-			{
-				Text = "Minimize",
-				Color = COLOR_OK,
-				Callback = function()
-					Window:SetMinimized(not Window:IsMinimized())
-				end,
-			},
-			{
-				Text = "Hide (" .. tostring(featureStates.ToggleKey) .. ")",
-				Color = COLOR_WARN,
-				Callback = function()
-					Window:SetVisible(false)
-				end,
-			},
-		},
-	})
-	if navRow then
-		uiControls.HideMenuBtn = navRow:FindFirstChild("Btn_3")
-	end
-
-	Tab:CreateSection("Workspace Data (ZeroSnowPVE)")
-
-	Tab:CreateParagraph({
-		Title = "Standalone PVE Workspace",
-		Content = "Folder: ZeroSnowPVE (independent from ZeroSnowHub Lobby script).\nClick Reset Features or delete the ZeroSnowPVE folder to reset settings.",
-		MinHeight = 68,
-		AccentColor = COLOR_INFO,
-	})
-
-	Tab:CreateButtonRow({
-		Height = 36,
-		Buttons = {
-			{
-				Text = "Reset Features",
-				Color = COLOR_WARN,
-				Callback = function()
-					if type(execDelFolder) == "function" and isfolder("ZeroSnowPVE") then
-						pcall(execDelFolder, "ZeroSnowPVE")
-					end
-					resetAllFeaturesToDefault("Reset all PVE features to default!")
-				end,
-			},
-			{
-				Text = "Unload Hub",
-				Color = COLOR_ERR,
-				Callback = function()
-					if unloadAll then
-						unloadAll()
-					end
-				end,
-			},
-		},
 	})
 end)
 
