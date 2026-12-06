@@ -5098,6 +5098,11 @@ local PVECombat = (function()
 	local LOW_HP_HOVER_HEIGHT = 38
 	local AIR_EVADE_HEIGHT = 34
 	local EVADE_SIDE_OFFSET = 28
+	local GOJO_LOW_HP_RETREAT_PCT = 44
+	local GOJO_LOW_HP_RESUME_PCT = 82
+	local GOJO_LOW_HP_HEIGHT = 58
+	local GOJO_EVADE_HEIGHT = 54
+	local GOJO_PURPLE_EVADE_HEIGHT = 60
 	local STUN_EVADE_SEC = 0.85
 	local CD_WEAVE_SEC = 0.85
 	local DOMAIN_SAFE_DIST = 158
@@ -5168,6 +5173,10 @@ local PVECombat = (function()
 		lastDropTryAt = 0,
 		m1Active = false,
 		m1ComboStartAt = 0,
+		blockingActive = false,
+		lastBlockSendAt = 0,
+		autoBlockUntil = 0,
+		blockHoldStartAt = 0,
 		inLowHpRetreat = false,
 		inAirWeave = false,
 		airWeaveUntil = 0,
@@ -5194,6 +5203,7 @@ local PVECombat = (function()
 		activeMapKind = "Standard",
 		domainStatusLabel = "Clear",
 		cachedGojoHazard = nil :: any,
+		gojoHoldOffUntil = 0,
 		_domUtilRef = nil :: any,
 		bossAliveNow = false,
 		targetName = "None",
@@ -5279,14 +5289,44 @@ local PVECombat = (function()
 	end
 
 	local function isInLiveRunOrCombat(): boolean
+		local rsShared = ReplicatedStorage:FindFirstChild("Shared")
+		local utilFolder = rsShared and rsShared:FindFirstChild("Utility")
+		local euInst = utilFolder and utilFolder:FindFirstChild("EnvironmentUtility")
+		if euInst then
+			local okEu, eu = pcall(GameBridge.SafeRequire, GameBridge, euInst, 0.2)
+			if okEu and type(eu) == "table" and type(eu.IsPlaceName) == "function" then
+				local okPve, inPve = pcall(eu.IsPlaceName, "PVEWorld")
+				if okPve and inPve == true then
+					return true
+				end
+				for _, nonPve in ipairs({ "Main", "PVELobby", "MatchmakingLobby", "RankedArena" }) do
+					local okNon, isNon = pcall(eu.IsPlaceName, nonPve)
+					if okNon and isNon == true then
+						return false
+					end
+				end
+			end
+		end
+
+		local snap = PVERun:GetRunSnapshot()
 		local modes = GameBridge:GetSharedData("Modes")
 		if type(modes) == "table" and type(modes.CurrentPlace) == "function" then
 			local ok, place = pcall(modes.CurrentPlace)
 			if ok and type(place) == "string" and place ~= "" then
-				return place ~= "PVELobby"
+				if place == "PVEWorld" then
+					return true
+				end
+				if place == "PVELobby" or place == "MatchmakingLobby" or place == "RankedArena" then
+					return false
+				end
+				if place == "Main" and game.PlaceId ~= 0 then
+					return false
+				end
 			end
 		end
-		return true
+
+		-- Studio / custom place fallback: only active when an actual PVE RunState snapshot exists
+		return type(snap) == "table"
 	end
 
 	local function setM1State(enable: boolean, inAir: boolean?)
@@ -5317,6 +5357,39 @@ local PVECombat = (function()
 				rt.m1Active = false
 			end
 		end)
+	end
+
+	local function setBlockState(enable: boolean)
+		if enable == false and not rt.blockingActive then
+			return
+		end
+		local now = os.clock()
+		if enable and rt.blockingActive and (now - rt.lastBlockSendAt) < 0.25 then
+			return
+		end
+		if enable and rt.m1Active then
+			setM1State(false)
+		end
+		local inputsNet = GameBridge:GetNetwork("Inputs")
+		if type(inputsNet) == "table" and type(inputsNet.Block) == "table" and type(inputsNet.Block.send) == "function" then
+			pcall(inputsNet.Block.send, enable == true)
+		end
+		local bc = getCombatController("Posture/BlockController")
+		if type(bc) == "table" then
+			pcall(function()
+				bc.Blocking = (enable == true)
+				if not enable then
+					bc.isBufferingBlock = false
+				end
+			end)
+		end
+		if enable and not rt.blockingActive then
+			rt.blockHoldStartAt = now
+		elseif not enable then
+			rt.blockHoldStartAt = 0
+		end
+		rt.blockingActive = (enable == true)
+		rt.lastBlockSendAt = now
 	end
 
 	local function destroyHoverStabilizer()
@@ -5501,6 +5574,35 @@ local PVECombat = (function()
 		return Vector3.new(candidate.X, safeY, candidate.Z)
 	end
 
+	local function computePerpFlankPos(originPos: Vector3, aimDir: Vector3, groundY: number, minH: number, sideOffset: number, myPos: Vector3): Vector3
+		local aimXZ = Vector3.new(aimDir.X, 0, aimDir.Z)
+		if aimXZ.Magnitude < 0.05 then
+			aimXZ = Vector3.new(myPos.X - originPos.X, 0, myPos.Z - originPos.Z)
+		end
+		aimXZ = aimXZ.Magnitude > 0.05 and aimXZ.Unit or Vector3.new(0, 0, -1)
+		local p1 = Vector3.new(-aimXZ.Z, 0, aimXZ.X)
+		local p2 = -p1
+		local cand1 = Vector3.new(originPos.X + p1.X * sideOffset, 0, originPos.Z + p1.Z * sideOffset)
+		local cand2 = Vector3.new(originPos.X + p2.X * sideOffset, 0, originPos.Z + p2.Z * sideOffset)
+		local picked = cand1
+		if rt.arenaCenter then
+			local d1 = Vector3.new(cand1.X - rt.arenaCenter.X, 0, cand1.Z - rt.arenaCenter.Z).Magnitude
+			local d2 = Vector3.new(cand2.X - rt.arenaCenter.X, 0, cand2.Z - rt.arenaCenter.Z).Magnitude
+			picked = (d2 < d1) and cand2 or cand1
+			local fromC = Vector3.new(picked.X - rt.arenaCenter.X, 0, picked.Z - rt.arenaCenter.Z)
+			if fromC.Magnitude > 122 then
+				local clamped = fromC.Unit * 122
+				picked = Vector3.new(rt.arenaCenter.X + clamped.X, 0, rt.arenaCenter.Z + clamped.Z)
+			end
+		else
+			local m1 = Vector3.new(cand1.X - myPos.X, 0, cand1.Z - myPos.Z).Magnitude
+			local m2 = Vector3.new(cand2.X - myPos.X, 0, cand2.Z - myPos.Z).Magnitude
+			picked = (m2 < m1) and cand2 or cand1
+		end
+		local safeY = math.max(groundY + minH, originPos.Y + 24)
+		return Vector3.new(picked.X, safeY, picked.Z)
+	end
+
 	local function detectActiveMapKind(target: any): string
 		if Workspace:GetAttribute("MapName") == "ShinjukuMap" or Workspace:FindFirstChild("WeeklyGojoSlabs") ~= nil then
 			return "Gojo"
@@ -5538,10 +5640,16 @@ local PVECombat = (function()
 	end
 
 	local function isValidEnemy(model: Instance, nc: { [string]: any }): (boolean, BasePart?, Humanoid?, number, number, boolean, boolean)
+		if not isInLiveRunOrCombat() then
+			return false, nil, nil, 0, 0, false, false
+		end
 		if not model or not model:IsA("Model") or model == (LocalPlayer and LocalPlayer.Character) then
 			return false, nil, nil, 0, 0, false, false
 		end
 		if Players:GetPlayerFromCharacter(model) then
+			return false, nil, nil, 0, 0, false, false
+		end
+		if model:GetAttribute("Dummy") == true or model:GetAttribute("NPCDummy") == true or string.find(string.lower(model.Name), "dummy", 1, true) ~= nil then
 			return false, nil, nil, 0, 0, false, false
 		end
 		if model:GetAttribute("OwnerUserId") ~= nil or model:GetAttribute("Owner") ~= nil or model:GetAttribute("Summoner") ~= nil or model:GetAttribute("IsSummon") == true then
@@ -5570,6 +5678,10 @@ local PVECombat = (function()
 	end
 
 	local function findBestEnemy(myPos: Vector3): any
+		if not isInLiveRunOrCombat() then
+			rt.bossAliveNow = false
+			return nil
+		end
 		local nc = resolveNpcConstants()
 		local seen: { [Model]: boolean } = {}
 		local candidates: { any } = {}
@@ -5720,7 +5832,7 @@ local PVECombat = (function()
 	end
 
 	local function handleAwaken()
-		if not cfg.AutoAwaken then
+		if not cfg.AutoAwaken or not isInLiveRunOrCombat() then
 			return
 		end
 		local now = os.clock()
@@ -5750,7 +5862,7 @@ local PVECombat = (function()
 	end
 
 	local function handleSkillsAndGear()
-		if not cfg.AutoFarm then
+		if not cfg.AutoFarm or not isInLiveRunOrCombat() then
 			return
 		end
 		local now = os.clock()
@@ -6284,12 +6396,83 @@ local PVECombat = (function()
 		return false
 	end
 
-	local function scanGojoHazards(myPos: Vector3, groundY: number, bossPos: Vector3?, now: number): any
+	local function detectGojoBlockCue(myChar: Model, hrp: BasePart, target: any, now: number): (boolean, string)
+		local pg = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		if pg then
+			local cueGui = pg:FindFirstChild("TutorialMoveCue")
+			if cueGui and cueGui:IsA("ScreenGui") and cueGui.Enabled then
+				for _, desc in ipairs(cueGui:GetDescendants()) do
+					if desc:IsA("TextLabel") and desc.Visible then
+						local low = string.lower(desc.Text or "")
+						if string.find(low, "block", 1, true) ~= nil then
+							return true, "Blocking Gojo Blue Cue!"
+						end
+					end
+				end
+			end
+		end
+
+		for _, desc in ipairs(hrp:GetDescendants()) do
+			if desc:IsA("Sound") and desc.Name == "GojoMaxBlueCharge" and desc.IsPlaying then
+				return true, "Blocking Blue Charge!"
+			elseif desc:IsA("Attachment") and desc.Name == "Mark" and desc:FindFirstChild("Approach") ~= nil then
+				return true, "Blocking DebrisBall Mark!"
+			elseif (desc.Name == "Crackle" or desc.Name == "Lock") and desc:IsA("Attachment") then
+				for _, em in ipairs(desc:GetDescendants()) do
+					if em:IsA("ParticleEmitter") and em.Enabled then
+						return true, "Blocking DebrisBall Mark!"
+					end
+				end
+			end
+		end
+
+		if rt.activeMapKind ~= "Gojo" then
+			return false, ""
+		end
+
+		local fxFolder = Workspace:FindFirstChild("Effects")
+		if fxFolder then
+			local myPos = hrp.Position
+			for _, ch in ipairs(fxFolder:GetChildren()) do
+				local n = ch.Name
+				if n == "WeeklyGojoDebrisBallGrab"
+					or n == "WeeklyGojoDebrisBallMark"
+					or n == "WeeklyGojoDebrisBallPulse"
+					or n == "WeeklyGojoDebrisBallSqueeze"
+					or n == "WeeklyGojoDebrisBallRip"
+				then
+					local p = getInstanceWorldPos(ch)
+					if p and (p - myPos).Magnitude <= 38 then
+						return true, "Blocking Gojo Blue Pull!"
+					end
+				end
+			end
+		end
+
+		if target and target.hum then
+			local anim = target.hum:FindFirstChildOfClass("Animator")
+			if anim then
+				local okTr, tracks = pcall(anim.GetPlayingAnimationTracks, anim)
+				if okTr and type(tracks) == "table" then
+					for _, tr in ipairs(tracks) do
+						local tLow = string.lower(tr.Name or "")
+						if tLow == "gojopullidle" then
+							return true, "Blocking Gojo Pull Hold!"
+						end
+					end
+				end
+			end
+		end
+
+		return false, ""
+	end
+
+	local function scanGojoHazards(myPos: Vector3, groundY: number, bossPos: Vector3?, now: number, target: any): any
 		if rt.activeMapKind ~= "Gojo" then
 			rt.cachedGojoHazard = nil
 			return nil
 		end
-		if (now - rt.lastFxScanAt) < 0.08 then
+		if (now - rt.lastFxScanAt) < 0.03 then
 			return rt.cachedGojoHazard
 		end
 		rt.lastFxScanAt = now
@@ -6297,19 +6480,35 @@ local PVECombat = (function()
 		local fxFolder = Workspace:FindFirstChild("Effects")
 		local slabsFolder = Workspace:FindFirstChild("WeeklyGojoSlabs")
 		local hasPurpleNuke = false
+		local hasHollowPurple = false
 		local purplePos: Vector3? = nil
+		local lanePos: Vector3? = nil
+		local laneDir: Vector3? = nil
 		local coverPos: Vector3? = nil
 		local coverDist = math.huge
 		local dangerPos: Vector3? = nil
-		local dangerSide = 28
+		local dangerSide = 34
+		local dangerHeight = GOJO_EVADE_HEIGHT
 		local dangerReason = ""
+		local usePerp = false
 
 		if fxFolder then
 			for _, ch in ipairs(fxFolder:GetChildren()) do
 				local n = ch.Name
-				if string.find(n, "WeeklyGojoPurple", 1, true) ~= nil and string.find(n, "Lane", 1, true) == nil and string.find(n, "Bouncing", 1, true) == nil then
+				if n == "WeeklyBossHollowPurple200" or (string.find(n, "WeeklyGojoPurple", 1, true) ~= nil and string.find(n, "Lane", 1, true) == nil and string.find(n, "Bouncing", 1, true) == nil) then
 					hasPurpleNuke = true
+					hasHollowPurple = true
 					purplePos = getInstanceWorldPos(ch) or purplePos
+				elseif n == "WeeklyBossHollowPurple" or string.find(n, "BouncingPurple", 1, true) ~= nil or string.find(n, "PurpleLane", 1, true) ~= nil then
+					hasHollowPurple = true
+					local pp = getInstanceWorldPos(ch)
+					if pp then
+						purplePos = pp
+					end
+				elseif n == "Lane" and ch:IsA("BasePart") then
+					hasHollowPurple = true
+					lanePos = ch.Position
+					laneDir = ch.CFrame.LookVector
 				elseif n == "WeeklyGojoCoverShade" then
 					local beam = ch:FindFirstChildWhichIsA("Beam", true)
 					local isBadCrimson = false
@@ -6332,26 +6531,89 @@ local PVECombat = (function()
 							end
 						end
 					end
+				elseif n == "GroundTelegraph" and ch:IsA("BasePart") then
+					local teleRadius = math.max(ch.Size.X, ch.Size.Z) / 2.6 + 8
+					if (ch.Position - myPos).Magnitude <= teleRadius then
+						dangerPos = ch.Position
+						dangerSide = math.max(teleRadius + 18, 40)
+						dangerHeight = GOJO_EVADE_HEIGHT
+						dangerReason = "Fast Evade: Slab Telegraph!"
+					end
+				elseif n == "WeeklyGojoCarriedSlab" then
+					local slabSize = ch:IsA("BasePart") and math.max(ch.Size.X, ch.Size.Z) or 16
+					local slabRad = slabSize * 0.75 + 22
+					local sp = getInstanceWorldPos(ch)
+					if sp and (sp - myPos).Magnitude <= math.max(slabRad, 46) then
+						dangerPos = sp
+						dangerSide = math.max(slabRad + 14, 42)
+						dangerHeight = GOJO_EVADE_HEIGHT + 2
+						dangerReason = (slabSize >= 24) and "Fast Evade: Giant Rock Throw!" or "Fast Evade: Rock Throw!"
+					end
 				elseif not dangerPos and (string.find(n, "WeeklyGojoCrush", 1, true) ~= nil or string.find(n, "WeeklyGojoBlueMine", 1, true) ~= nil) then
 					local hp = getInstanceWorldPos(ch)
-					if hp and (hp - myPos).Magnitude <= 19 then
+					if hp and (hp - myPos).Magnitude <= 22 then
 						dangerPos = hp
-						dangerSide = 28
+						dangerSide = 36
+						dangerHeight = GOJO_EVADE_HEIGHT
 						dangerReason = (string.find(n, "Crush", 1, true) ~= nil) and "Dodging Infinity Crush" or "Dodging Blue Mine"
 					end
-				elseif not dangerPos and (string.find(n, "WeeklyGojoPurpleLane", 1, true) ~= nil or string.find(n, "WeeklyGojoBouncingPurple", 1, true) ~= nil or string.find(n, "WeeklyGojoDebrisBall", 1, true) ~= nil) then
+				elseif not dangerPos and (string.find(n, "WeeklyGojoRed", 1, true) ~= nil or string.find(n, "RedTracer", 1, true) ~= nil) then
 					local lp = getInstanceWorldPos(ch)
-					if lp and (lp - myPos).Magnitude <= 22 then
+					if lp and (lp - myPos).Magnitude <= 32 then
 						dangerPos = lp
-						dangerSide = 30
-						dangerReason = "Dodging Purple Projectiles"
+						dangerSide = 40
+						dangerHeight = GOJO_EVADE_HEIGHT
+						usePerp = true
+						dangerReason = "Flanking Red Volley/Return!"
 					end
 				elseif not dangerPos and string.find(n, "WeeklyBossWeeklyGojo", 1, true) ~= nil then
 					local sp = getInstanceWorldPos(ch)
-					if sp and (sp - myPos).Magnitude <= 34 then
+					if sp and (sp - myPos).Magnitude <= 36 then
 						dangerPos = sp
-						dangerSide = 36
+						dangerSide = 40
+						dangerHeight = GOJO_EVADE_HEIGHT + 2
 						dangerReason = "Dodging Giant Slab!"
+					end
+				end
+			end
+		end
+
+		if target and target.model and bossPos then
+			for _, desc in ipairs(target.model:GetDescendants()) do
+				if desc.Name == "HollowCharged" or desc.Name == "PurpleAura" then
+					hasHollowPurple = true
+					break
+				elseif desc:IsA("Sound") and desc.Name == "HollowPurple200AimLoop" and desc.IsPlaying then
+					hasHollowPurple = true
+					break
+				end
+			end
+			if target.hum then
+				local anim = target.hum:FindFirstChildOfClass("Animator")
+				if anim then
+					local okTr, tracks = pcall(anim.GetPlayingAnimationTracks, anim)
+					if okTr and type(tracks) == "table" then
+						for _, tr in ipairs(tracks) do
+							local tLow = string.lower(tr.Name or "")
+							if string.find(tLow, "purple", 1, true) ~= nil then
+								hasHollowPurple = true
+								if string.find(tLow, "200", 1, true) ~= nil then
+									hasPurpleNuke = true
+								end
+								break
+							elseif not dangerPos and (tLow == "newmaxbluerelease" or tLow == "fastblue" or tLow == "reversalrednew" or tLow == "awakenedred" or tLow == "limitlessrushfinisheruser") then
+								if (bossPos - myPos).Magnitude <= 55 then
+									dangerPos = bossPos
+									dangerSide = 42
+									dangerHeight = GOJO_EVADE_HEIGHT
+									usePerp = (tLow == "reversalrednew" or tLow == "awakenedred")
+									dangerReason = (tLow == "newmaxbluerelease") and "Fast Evade: Rock Throw!"
+										or ((tLow == "fastblue") and "Fast Evade: Blue Mines!"
+										or ((tLow == "limitlessrushfinisheruser") and "Evading Straggler Hunt!"
+										or "Flanking Red Beam!"))
+								end
+							end
+						end
 					end
 				end
 			end
@@ -6381,31 +6643,57 @@ local PVECombat = (function()
 			end
 		end
 
-		if hasPurpleNuke or coverPos ~= nil then
+		if hasHollowPurple or hasPurpleNuke or coverPos ~= nil then
+			rt.gojoHoldOffUntil = math.max(rt.gojoHoldOffUntil, now + 0.35)
 			if coverPos then
 				rt.cachedGojoHazard = {
 					isLethalNuke = true,
+					isHollowPurple = true,
 					useCover = true,
 					pos = Vector3.new(coverPos.X, groundY + 2.5, coverPos.Z),
-					reason = "Hiding Behind Cover (Unlimited Purple)",
+					reason = "Evading Hollow Purple -> Cover!",
+				}
+			elseif lanePos and laneDir then
+				rt.cachedGojoHazard = {
+					isLethalNuke = false,
+					isHollowPurple = true,
+					useCover = false,
+					pos = computePerpFlankPos(lanePos, laneDir, groundY, GOJO_PURPLE_EVADE_HEIGHT, 48, myPos),
+					reason = "Evading Hollow Purple Beam (90° Flank)!",
+				}
+			elseif bossPos and target and target.root then
+				rt.cachedGojoHazard = {
+					isLethalNuke = hasPurpleNuke,
+					isHollowPurple = true,
+					useCover = false,
+					pos = computePerpFlankPos(bossPos, target.root.CFrame.LookVector, groundY, GOJO_PURPLE_EVADE_HEIGHT, 48, myPos),
+					reason = hasPurpleNuke and "Evading 200% Purple (+60y Flank)!" or "Evading Hollow Purple (Hold Fire)!",
 				}
 			else
 				local awayFrom = purplePos or bossPos or myPos
 				rt.cachedGojoHazard = {
-					isLethalNuke = true,
+					isLethalNuke = hasPurpleNuke,
+					isHollowPurple = true,
 					useCover = false,
-					pos = computeSafeEvadePos(awayFrom, groundY, 46, DOMAIN_SAFE_DIST, myPos, 130),
-					reason = "Escaping Unlimited Purple Nuke",
+					pos = computeSafeEvadePos(awayFrom, groundY, GOJO_PURPLE_EVADE_HEIGHT, 52, myPos, 130),
+					reason = "Evading Hollow Purple (+60y)!",
 				}
 			end
 			return rt.cachedGojoHazard
 		end
 
 		if dangerPos then
+			local safePos: Vector3
+			if usePerp and target and target.root then
+				safePos = computePerpFlankPos(dangerPos, target.root.CFrame.LookVector, groundY, dangerHeight, dangerSide, myPos)
+			else
+				safePos = computeSafeEvadePos(dangerPos, groundY, dangerHeight, dangerSide, myPos)
+			end
 			rt.cachedGojoHazard = {
 				isLethalNuke = false,
+				isHollowPurple = false,
 				useCover = false,
-				pos = computeSafeEvadePos(dangerPos, groundY, 36, dangerSide, myPos),
+				pos = safePos,
 				reason = dangerReason,
 			}
 			return rt.cachedGojoHazard
@@ -6426,6 +6714,9 @@ local PVECombat = (function()
 			if rt.m1Active then
 				setM1State(false)
 			end
+			if rt.blockingActive then
+				setBlockState(false)
+			end
 			if rt.lastHoverActive then
 				destroyHoverStabilizer()
 			end
@@ -6436,6 +6727,8 @@ local PVECombat = (function()
 		local char, hrp, hum = GameBridge:GetCharacterParts()
 		if not char or not hrp or not hum or hum.Health <= 0 then
 			rt.m1Active = false
+			rt.blockingActive = false
+			rt.autoBlockUntil = 0
 			if rt.lastHoverActive then
 				destroyHoverStabilizer()
 			end
@@ -6443,14 +6736,25 @@ local PVECombat = (function()
 			rt.modeLabel = "No Character"
 			return
 		end
-		if not isInLiveRunOrCombat() and not manualEvading then
+		if not isInLiveRunOrCombat() then
 			if rt.m1Active then
 				setM1State(false)
+			end
+			if rt.blockingActive then
+				setBlockState(false)
 			end
 			if rt.lastHoverActive then
 				destroyHoverStabilizer()
 			end
-			rt.modeLabel = "In Lobby (Standby)"
+			rt.inLowHpRetreat = false
+			rt.inAirWeave = false
+			rt.bossClimbBreakUntil = 0
+			rt.targetName = "None"
+			rt.targetHpText = "-"
+			rt.domainStatusLabel = "Clear"
+			rt.bossAliveNow = false
+			pcall(hum.SetStateEnabled, hum, Enum.HumanoidStateType.Climbing, true)
+			rt.modeLabel = "Standby (Outside PVE Map: " .. tostring(PVERun:GetCurrentPlace()) .. ")"
 			return
 		end
 
@@ -6485,18 +6789,6 @@ local PVECombat = (function()
 		rt.readySkillsCount = readyCnt
 		rt.totalSkillsCount = totalCnt
 
-		if cfg.AutoFarm then
-			if not rt.inLowHpRetreat and hpPct <= LOW_HP_RETREAT_PCT then
-				rt.inLowHpRetreat = true
-				rt.lastAction = string.format("Low HP (%.0f%%) -> Retreating!", hpPct)
-			elseif rt.inLowHpRetreat and hpPct >= LOW_HP_RESUME_PCT then
-				rt.inLowHpRetreat = false
-				rt.lastAction = string.format("HP Recovered (%.0f%%) -> Resuming!", hpPct)
-			end
-		else
-			rt.inLowHpRetreat = false
-		end
-
 		local target = findBestEnemy(hrp.Position)
 		if target then
 			rt.targetName = string.format("%s%s", target.isBoss and "[BOSS] " or "", target.model.Name)
@@ -6511,6 +6803,20 @@ local PVECombat = (function()
 		local groundY = sampleArenaGroundY(anchorPos, char, target and target.model or nil)
 		rt.activeMapKind = detectActiveMapKind(target)
 
+		local activeRetreatPct = (rt.activeMapKind == "Gojo") and GOJO_LOW_HP_RETREAT_PCT or LOW_HP_RETREAT_PCT
+		local activeResumePct = (rt.activeMapKind == "Gojo") and GOJO_LOW_HP_RESUME_PCT or LOW_HP_RESUME_PCT
+		if cfg.AutoFarm then
+			if not rt.inLowHpRetreat and hpPct <= activeRetreatPct then
+				rt.inLowHpRetreat = true
+				rt.lastAction = string.format("Low HP (%.0f%%) -> Retreating!", hpPct)
+			elseif rt.inLowHpRetreat and hpPct >= activeResumePct then
+				rt.inLowHpRetreat = false
+				rt.lastAction = string.format("HP Recovered (%.0f%%) -> Resuming!", hpPct)
+			end
+		else
+			rt.inLowHpRetreat = false
+		end
+
 		if cfg.AutoFarm then
 			enforceEnemyNoCollide(target and target.model or nil, now)
 			pcall(hum.SetStateEnabled, hum, Enum.HumanoidStateType.Climbing, false)
@@ -6524,13 +6830,16 @@ local PVECombat = (function()
 
 		handleAwaken()
 
-		local gojoHazard = cfg.AutoFarm and scanGojoHazards(hrp.Position, groundY, target and target.root.Position or nil, now) or nil
+		local gojoHazard = cfg.AutoFarm and scanGojoHazards(hrp.Position, groundY, target and target.root.Position or nil, now, target) or nil
 		local bossDomain = cfg.AutoFarm and detectBossDomain(target, hrp, now) or nil
 		if not bossDomain then
 			rt.domainStatusLabel = "Clear"
 		end
 
-		if gojoHazard and gojoHazard.isLethalNuke and (not bossDomain or not bossDomain.inClash) then
+		if gojoHazard and (gojoHazard.isLethalNuke or gojoHazard.isHollowPurple) and (not bossDomain or not bossDomain.inClash) then
+			if rt.blockingActive then
+				setBlockState(false)
+			end
 			if rt.m1Active then
 				setM1State(false)
 			end
@@ -6540,8 +6849,61 @@ local PVECombat = (function()
 			return
 		end
 
-		if bossDomain and handleBossDomainCancel(bossDomain, target, hrp, groundY, now) then
+		if cfg.AutoFarm and rt.activeMapKind == "Gojo" and now < rt.gojoHoldOffUntil and (not bossDomain or not bossDomain.inClash) then
+			if rt.blockingActive then
+				setBlockState(false)
+			end
+			if rt.m1Active then
+				setM1State(false)
+			end
+			local safeHold = computeSafeEvadePos(anchorPos, groundY, GOJO_PURPLE_EVADE_HEIGHT, 44, hrp.Position)
+			local lookTarget = Vector3.new(anchorPos.X + 0.01, safeHold.Y, anchorPos.Z + 1)
+			teleportZeroVel(hrp, CFrame.lookAt(safeHold, lookTarget), true)
+			rt.modeLabel = "Gojo Purple Hold-Off (+60y)"
 			return
+		end
+
+		if bossDomain then
+			if rt.blockingActive then
+				setBlockState(false)
+			end
+			if handleBossDomainCancel(bossDomain, target, hrp, groundY, now) then
+				return
+			end
+		end
+
+		if cfg.AutoFarm then
+			local shouldBlock, blockReason = detectGojoBlockCue(char, hrp, target, now)
+			if shouldBlock then
+				rt.autoBlockUntil = math.max(rt.autoBlockUntil, now + 0.45)
+				rt.lastAction = blockReason
+			end
+			local timedOutHold = (rt.blockingActive and rt.blockHoldStartAt > 0 and (now - rt.blockHoldStartAt) > 2.6)
+			if now < rt.autoBlockUntil and not timedOutHold then
+				if rt.m1Active then
+					setM1State(false)
+				end
+				if target and target.root then
+					local bPos = target.root.Position
+					local flat = Vector3.new(hrp.Position.X - bPos.X, 0, hrp.Position.Z - bPos.Z)
+					local holdPos: Vector3
+					if flat.Magnitude < 6 or flat.Magnitude > 22 then
+						local dir = flat.Magnitude > 0.2 and flat.Unit or Vector3.new(0, 0, 1)
+						holdPos = Vector3.new(bPos.X + dir.X * 10, groundY + 2.5, bPos.Z + dir.Z * 10)
+					else
+						holdPos = Vector3.new(hrp.Position.X, groundY + 2.5, hrp.Position.Z)
+					end
+					teleportZeroVel(hrp, CFrame.lookAt(holdPos, Vector3.new(bPos.X, holdPos.Y, bPos.Z)), false)
+				end
+				setBlockState(true)
+				rt.modeLabel = "Auto Blocking Gojo Blue!"
+				return
+			elseif rt.blockingActive then
+				setBlockState(false)
+				rt.autoBlockUntil = 0
+			end
+		elseif rt.blockingActive then
+			setBlockState(false)
 		end
 
 		if cfg.AutoFarm then
@@ -6603,22 +6965,26 @@ local PVECombat = (function()
 			rt.inAirWeave = false
 		end
 
-		if manualEvading or rt.inLowHpRetreat or climbBreak or (gojoHazard and not gojoHazard.isLethalNuke) or stayStunAir or weaveTriggered or gojoEntering then
+		if manualEvading or rt.inLowHpRetreat or climbBreak or (gojoHazard and not gojoHazard.isLethalNuke and not gojoHazard.isHollowPurple) or stayStunAir or weaveTriggered or gojoEntering then
 			if rt.m1Active then
 				setM1State(false)
 			end
-			local bonusY = (rt.inLowHpRetreat or climbBreak) and math.max(LOW_HP_HOVER_HEIGHT, 38) or AIR_EVADE_HEIGHT
+			local isGojoMap = (rt.activeMapKind == "Gojo")
+			local bonusY = (rt.inLowHpRetreat or climbBreak)
+				and (isGojoMap and GOJO_LOW_HP_HEIGHT or math.max(LOW_HP_HOVER_HEIGHT, 38))
+				or (isGojoMap and GOJO_EVADE_HEIGHT or AIR_EVADE_HEIGHT)
 			local hoverPos: Vector3
 			if gojoHazard and not manualEvading and not rt.inLowHpRetreat and not climbBreak then
 				hoverPos = gojoHazard.pos
 			else
-				hoverPos = computeSafeEvadePos(anchorPos, groundY, bonusY, climbBreak and 34 or EVADE_SIDE_OFFSET, hrp.Position)
+				local sideDist = isGojoMap and 40 or (climbBreak and 34 or EVADE_SIDE_OFFSET)
+				hoverPos = computeSafeEvadePos(anchorPos, groundY, bonusY, sideDist, hrp.Position)
 			end
 			if target and not target.isBurrowed then
 				local tPos = target.root.Position
 				local gapXZ = Vector3.new(hoverPos.X - tPos.X, 0, hoverPos.Z - tPos.Z).Magnitude
-				if gapXZ < 14 and math.abs(hoverPos.Y - tPos.Y) < 18 then
-					hoverPos = computeSafeEvadePos(tPos, groundY, bonusY + 6, 34, hrp.Position)
+				if gapXZ < (isGojoMap and 22 or 14) and math.abs(hoverPos.Y - tPos.Y) < (isGojoMap and 26 or 18) then
+					hoverPos = computeSafeEvadePos(tPos, groundY, bonusY + 6, isGojoMap and 42 or 34, hrp.Position)
 				end
 			end
 			local lookTarget = Vector3.new(anchorPos.X + 0.01, hoverPos.Y, anchorPos.Z + 1)
@@ -6628,7 +6994,7 @@ local PVECombat = (function()
 			elseif climbBreak then
 				rt.modeLabel = "Anti-Climb Evade Break"
 			elseif rt.inLowHpRetreat then
-				rt.modeLabel = string.format("Low-HP Regen (%.0f%% -> %d%%)", hpPct, LOW_HP_RESUME_PCT)
+				rt.modeLabel = string.format("Low-HP Regen (%.0f%% -> %d%%)", hpPct, activeResumePct)
 			elseif gojoEntering then
 				rt.modeLabel = "Gojo Phase Transition (Safe)"
 			elseif gojoHazard then
@@ -6636,7 +7002,7 @@ local PVECombat = (function()
 			elseif stayStunAir then
 				rt.modeLabel = "Stun Escape (" .. (rt.lastStunLabel ~= "" and rt.lastStunLabel or "Stun") .. ")"
 			else
-				rt.modeLabel = "Air Evade (Skills CD)"
+				rt.modeLabel = isGojoMap and "Gojo High-Sky Weave (+54y)" or "Air Evade (Skills CD)"
 			end
 			return
 		end
@@ -6999,6 +7365,9 @@ local PVECombat = (function()
 			rt.charConn = LocalPlayer.CharacterAdded:Connect(function()
 				table.clear(rt.activeStates)
 				rt.m1Active = false
+				rt.blockingActive = false
+				rt.autoBlockUntil = 0
+				rt.blockHoldStartAt = 0
 				rt.inLowHpRetreat = false
 				rt.inAirWeave = false
 				rt.stunEvadeUntil = 0
@@ -7034,7 +7403,7 @@ local PVECombat = (function()
 
 		if not rt.stepConn then
 			rt.stepConn = RunService.Stepped:Connect(function()
-				if rt.destroyed or not cfg.AutoFarm then
+				if rt.destroyed or not cfg.AutoFarm or not isInLiveRunOrCombat() then
 					return
 				end
 				enforceEnemyNoCollide(nil, nil)
@@ -7066,8 +7435,12 @@ local PVECombat = (function()
 			rt.manualEvadeUntil = 0
 			rt.bossClimbBreakUntil = 0
 			rt.cachedGojoHazard = nil
+			rt.autoBlockUntil = 0
 			if rt.m1Active then
 				setM1State(false)
+			end
+			if rt.blockingActive then
+				setBlockState(false)
 			end
 			if rt.lastHoverActive then
 				destroyHoverStabilizer()
@@ -7123,6 +7496,7 @@ local PVECombat = (function()
 		cfg.AutoFarm = false
 		cfg.AutoAwaken = false
 		setM1State(false)
+		setBlockState(false)
 		destroyHoverStabilizer()
 		if rt.camLockBound then
 			rt.camLockBound = false
@@ -7495,7 +7869,7 @@ buildTabSafe(tabCombat, "Combat & Farm", function(Tab)
 
 	uiControls.AutoFarm = Tab:CreateToggle({
 		Name = "Auto Farm (Map-Aware Mobs & Bosses)",
-		Description = "All Bosses: Anti-Climb + Anti-Domain Clash/SimpleDomain + Map-aware Gojo hazard dodge",
+		Description = "PVEWorld Only • All Bosses Anti-Climb/Anti-Domain • Gojo Fast Rock Evade & Auto-Block Blue",
 		CurrentValue = featureStates.AutoFarm,
 		Callback = function(on: boolean)
 			if _isResetting then return end
