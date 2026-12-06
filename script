@@ -5111,10 +5111,13 @@ local PVECombat = (function()
 		"unlimitedvoid",
 		"malevolentshrine",
 		"newshrine",
+		"benevolentshrine",
 		"daburadomain",
 		"jogodomain",
 		"deadlysentencing",
+		"summaryjudgment",
 		"authenticmutuallove",
+		"chimerashadowgarden",
 		"yujidomain",
 		"seniordomain",
 		"soulshrine",
@@ -5861,6 +5864,43 @@ local PVECombat = (function()
 		end
 	end
 
+	local function isDomainSkillName(name: string?): boolean
+		if type(name) ~= "string" or name == "" then
+			return false
+		end
+		local low = string.lower(name)
+		if string.find(low, "simpledomain", 1, true) ~= nil then
+			return false
+		end
+		for _, pat in ipairs(DOMAIN_SKILL_PATTERNS) do
+			if string.find(low, pat, 1, true) ~= nil then
+				return true
+			end
+		end
+		return string.find(low, "domain", 1, true) ~= nil
+	end
+
+	local function isDomainSkillEntry(entry: any, data: any): boolean
+		if type(entry) == "table" and (isDomainSkillName(entry.Name) or isDomainSkillName(entry.DisplayName)) then
+			return true
+		end
+		if type(data) == "table" then
+			if data.DomainName ~= nil or data.DomainRange ~= nil or data.DomainDuration ~= nil or data.DomainInnerRange ~= nil or data.ShrineRange ~= nil then
+				local cdLow = type(data.CooldownName) == "string" and string.lower(data.CooldownName) or ""
+				if string.find(cdLow, "simpledomain", 1, true) == nil then
+					return true
+				end
+			end
+			if isDomainSkillName(data.DisplayName) or isDomainSkillName(data.CooldownName) then
+				return true
+			end
+			if type(data.HotbarSettings) == "table" and (isDomainSkillName(data.HotbarSettings.Name) or isDomainSkillName(data.HotbarSettings.VariantName)) then
+				return true
+			end
+		end
+		return false
+	end
+
 	local function handleSkillsAndGear()
 		if not cfg.AutoFarm or not isInLiveRunOrCombat() then
 			return
@@ -5893,25 +5933,34 @@ local PVECombat = (function()
 		if not hc or type(hc.CurrentHotbar) ~= "table" then
 			return
 		end
+		local forbidDomainOnGojo = (rt.activeMapKind == "Gojo")
 		local hotbar = hc.CurrentHotbar
 		for slot = 1, 4 do
 			local entry = hotbar[slot]
 			if type(entry) == "table" and entry.Type == "Skill" and not entry.Locked and type(entry.Name) == "string" then
-				local onCd = false
-				if ac and cc and type(ac.GetAbilityData) == "function" then
-					local okD, data = pcall(ac.GetAbilityData, ac, entry.Name)
-					if okD and type(data) == "table" then
-						local hs = type(data.HotbarSettings) == "table" and data.HotbarSettings or {}
-						local ceName = hs.CECDName
-						local char = LocalPlayer and LocalPlayer.Character
-						local useCE = ceName and char and char:GetAttribute("Energy") and true or false
-						local charges = useCE and (tonumber(hs.CECharges) or 1) or 1
-						local cdName = (useCE and ceName) or data.CooldownName or entry.Name
-						local okCd, cdRes = pcall(function()
-							return (charges > 1) and cc:CheckCharges(cdName, charges) or cc:Check(cdName)
-						end)
-						onCd = (okCd and cdRes == true)
+				local data: any = nil
+				if ac and type(ac.GetAbilityData) == "function" then
+					local okD, d = pcall(ac.GetAbilityData, ac, entry.Name)
+					if okD and type(d) == "table" then
+						data = d
 					end
+				end
+				-- Against Boss Gojo, strictly forbid casting Player Domain so Gojo never forces a Domain Clash
+				if forbidDomainOnGojo and isDomainSkillEntry(entry, data) then
+					continue
+				end
+				local onCd = false
+				if cc and type(data) == "table" then
+					local hs = type(data.HotbarSettings) == "table" and data.HotbarSettings or {}
+					local ceName = hs.CECDName
+					local char = LocalPlayer and LocalPlayer.Character
+					local useCE = ceName and char and char:GetAttribute("Energy") and true or false
+					local charges = useCE and (tonumber(hs.CECharges) or 1) or 1
+					local cdName = (useCE and ceName) or data.CooldownName or entry.Name
+					local okCd, cdRes = pcall(function()
+						return (charges > 1) and cc:CheckCharges(cdName, charges) or cc:Check(cdName)
+					end)
+					onCd = (okCd and cdRes == true)
 				end
 				if not onCd then
 					rt.lastSkillTryAt = now
@@ -5994,22 +6043,6 @@ local PVECombat = (function()
 		return false
 	end
 
-	local function isDomainSkillName(name: string?): boolean
-		if type(name) ~= "string" or name == "" then
-			return false
-		end
-		local low = string.lower(name)
-		if string.find(low, "simpledomain", 1, true) ~= nil then
-			return false
-		end
-		for _, pat in ipairs(DOMAIN_SKILL_PATTERNS) do
-			if string.find(low, pat, 1, true) ~= nil then
-				return true
-			end
-		end
-		return string.find(low, "domain", 1, true) ~= nil
-	end
-
 	local function isAbilityOnCooldown(ac: any, cc: any, abilityName: string): boolean
 		if not cc or type(cc.Check) ~= "function" then
 			return false
@@ -6038,7 +6071,14 @@ local PVECombat = (function()
 			for slot = 4, 1, -1 do
 				local entry = hc.CurrentHotbar[slot]
 				if type(entry) == "table" and entry.Type == "Skill" and not entry.Locked and type(entry.Name) == "string" then
-					if isDomainSkillName(entry.Name) or isDomainSkillName(entry.DisplayName) then
+					local data: any = nil
+					if ac and type(ac.GetAbilityData) == "function" then
+						local okD, d = pcall(ac.GetAbilityData, ac, entry.Name)
+						if okD and type(d) == "table" then
+							data = d
+						end
+					end
+					if isDomainSkillEntry(entry, data) then
 						if not isAbilityOnCooldown(ac, cc, entry.Name) then
 							return slot, entry.Name
 						end
@@ -6267,6 +6307,7 @@ local PVECombat = (function()
 		local awPct = (agCtrl and tonumber(agCtrl.AwakeningProgress)) or rt.awakeningPct or 0
 		local awAct = (agCtrl and agCtrl.AwakeningActive == true) or rt.awakeningActive
 		local faceCenter = (target and target.root and target.root.Position) or dom.center
+		local isGojoBoss = (rt.activeMapKind == "Gojo")
 
 		-- 1) Active Domain Clash -> Stay aggressive on target inside clash
 		if dom.inClash then
@@ -6287,9 +6328,9 @@ local PVECombat = (function()
 			return true
 		end
 
-		-- 2) Full Domain Counter-Cast: Ground strictly INSIDE Clash.Range (39 studs) then Awaken & Cast Domain!
+		-- 2) Full Domain Counter-Cast (FORBIDDEN on Gojo Boss to avoid Domain Clash!)
 		local inDomAttr = myChar:GetAttribute("InDomain")
-		if inDomAttr == nil then
+		if not isGojoBoss and inDomAttr == nil then
 			if awPct >= 100 and not awAct and (now - rt.lastAwakenTryAt) >= 0.65 then
 				rt.lastAwakenTryAt = now
 				if rt.m1Active then
@@ -6332,31 +6373,37 @@ local PVECombat = (function()
 			end
 		end
 
-		-- 3) Boss is winding up Domain Cast / Sign -> Pre-pop SimpleDomain (10%) & Rush Stuns/Skills + M1!
+		-- 3) Boss is winding up Domain Cast / Sign -> SimpleDomain (10%); non-Gojo rushes to interrupt, Gojo evacuates if no SimpleDomain
 		if dom.casting and not dom.active and target and not target.isBurrowed then
-			if awPct >= 10 and not hasSimpleDomainActive(hrp.Position, myChar) and (now - rt.lastSimpleDomAt) >= 1.8 and ac and type(ac.ActivateAbility) == "function" then
+			local sdCastReady = hasSimpleDomainActive(hrp.Position, myChar)
+			if not sdCastReady and awPct >= 10 and (now - rt.lastSimpleDomAt) >= 1.8 and ac and type(ac.ActivateAbility) == "function" then
 				if not isAbilityOnCooldown(ac, cc, "SimpleDomain") then
 					rt.lastSimpleDomAt = now
-					pcall(ac.ActivateAbility, ac, "SimpleDomain")
+					local okPre = pcall(ac.ActivateAbility, ac, "SimpleDomain")
+					if okPre then
+						sdCastReady = true
+					end
 					rt.lastAction = "SimpleDomain Pre-Cast Shield!"
 				end
 			end
-			local tPos = target.root.Position
-			local flatLook = Vector3.new(target.root.CFrame.LookVector.X, 0, target.root.CFrame.LookVector.Z)
-			flatLook = flatLook.Magnitude > 0.05 and flatLook.Unit or Vector3.new(0, 0, -1)
-			local destPos = tPos - flatLook * FARM_DISTANCE
-			destPos = Vector3.new(destPos.X, math.max(destPos.Y, groundY + 2.5), destPos.Z)
-			teleportZeroVel(hrp, CFrame.lookAt(destPos, Vector3.new(tPos.X, destPos.Y, tPos.Z)), false)
-			handleSkillsAndGear()
-			if (now - rt.lastSkillTryAt) >= 0.16 then
-				setM1State(true, false)
+			if not isGojoBoss or sdCastReady then
+				local tPos = target.root.Position
+				local flatLook = Vector3.new(target.root.CFrame.LookVector.X, 0, target.root.CFrame.LookVector.Z)
+				flatLook = flatLook.Magnitude > 0.05 and flatLook.Unit or Vector3.new(0, 0, -1)
+				local destPos = tPos - flatLook * FARM_DISTANCE
+				destPos = Vector3.new(destPos.X, math.max(destPos.Y, groundY + 2.5), destPos.Z)
+				teleportZeroVel(hrp, CFrame.lookAt(destPos, Vector3.new(tPos.X, destPos.Y, tPos.Z)), false)
+				handleSkillsAndGear()
+				if (now - rt.lastSkillTryAt) >= 0.16 then
+					setM1State(true, false)
+				end
+				rt.domainStatusLabel = isGojoBoss and "SimpleDomain Shield (No Clash)" or "Interrupting Boss Domain Cast"
+				rt.modeLabel = isGojoBoss and "Gojo Domain -> SimpleDomain" or "Interrupting Domain Cast!"
+				return true
 			end
-			rt.domainStatusLabel = "Interrupting Boss Domain Cast"
-			rt.modeLabel = "Interrupting Domain Cast!"
-			return true
 		end
 
-		-- 4) Boss Domain is already active: deploy SimpleDomain if available, else escape outside Domain radius!
+		-- 4) Boss Domain is already active (or Gojo cast with no SimpleDomain): deploy SimpleDomain, else escape outside Domain radius!
 		local sdOn = hasSimpleDomainActive(hrp.Position, myChar)
 		if not sdOn and awPct >= 10 and (now - rt.lastSimpleDomAt) >= 1.8 and ac and type(ac.ActivateAbility) == "function" then
 			if not isAbilityOnCooldown(ac, cc, "SimpleDomain") then
@@ -6369,7 +6416,7 @@ local PVECombat = (function()
 			end
 		end
 		if sdOn then
-			rt.domainStatusLabel = "SimpleDomain Active (+15% DMG)"
+			rt.domainStatusLabel = isGojoBoss and "SimpleDomain (No Domain Used)" or "SimpleDomain Active (+15% DMG)"
 			return false
 		end
 
@@ -6387,10 +6434,11 @@ local PVECombat = (function()
 			else
 				outXZ = outXZ.Unit
 			end
-			local escapePos = Vector3.new(dCenter.X + outXZ.X * DOMAIN_SAFE_DIST, groundY + 38, dCenter.Z + outXZ.Z * DOMAIN_SAFE_DIST)
+			local escY = isGojoBoss and (groundY + GOJO_EVADE_HEIGHT) or (groundY + 38)
+			local escapePos = Vector3.new(dCenter.X + outXZ.X * DOMAIN_SAFE_DIST, escY, dCenter.Z + outXZ.Z * DOMAIN_SAFE_DIST)
 			teleportZeroVel(hrp, CFrame.lookAt(escapePos, Vector3.new(dCenter.X, escapePos.Y, dCenter.Z)), true)
-			rt.domainStatusLabel = "Escaping Boss Domain"
-			rt.modeLabel = "Escaping Boss Domain!"
+			rt.domainStatusLabel = isGojoBoss and "Escaping Gojo Domain (No Clash)" or "Escaping Boss Domain"
+			rt.modeLabel = isGojoBoss and "Escaping Gojo Domain!" or "Escaping Boss Domain!"
 			return true
 		end
 		return false
