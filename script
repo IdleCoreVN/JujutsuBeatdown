@@ -4107,156 +4107,192 @@ local PVERun = (function()
 	local running = true
 	local runListenersBound = false
 
-	-- Damage & Boss-DPS prioritized card rankings across all 179 PVE cards
-	local AUGMENT_S_TIER = {
-		WorldCuttingSlash = 360,
-		BloodManipulation = 340,
-		Useless = 335,
-		InTheZone = 325,
-		ContractKiller = 320,
-		VowOfExposure = 310,
-		VowOfSacrifice = 305,
-		LimitBreak = 300,
-		NoDefence = 295,
-		DivineGeneral = 290,
-		TwentyFingers = 285,
-		MahoragasWheel = 280,
-		AcceleratingSorcery = 275,
-		CursedEcho = 270,
-		VowOfHaste = 265,
-		HardWork = 260,
-		GradePromotion = 255,
-		PillarsOfLight = 250,
-		BouncingPurple = 245,
-		WingKing = 240,
-		RedKnightsFury = 235,
-		HollowTechnique = 235,
-		CursedKindling = 230,
-		SoulCleave = 225,
-		BlueKnightsWill = 225,
-		MiniSukuna = 220,
-		MiniEso = 215,
-		LingeringCuts = 215,
-		MiniDive = 210,
-		TwinSlice = 210,
-		CursedWomb = 205,
-		Afterimage = 205,
-		DomainAmplifier = 200,
-		Avalanche = 200,
-		AdaptiveCleave = 195,
-		Supernova = 195,
-		VectorLines = 195,
-		RatioTechnique = 190,
-		ShrineQuake = 190,
-		DivergentFist = 188,
-		UnbrokenCircle = 188,
-		DismantleGrid = 185,
-		DeathPenalty = 185,
-		TheHonoredOne = 182,
-		HungryWorm = 180,
-		TooSlow = 180,
-	}
+	-- Strict Damage-Only rankings across all 179 PVE cards:
+	-- >500 = Pure % Damage / Boss Multiplier | 180..480 = Direct Extra-Hit / Proc / Summon DPS
+	-- 60..170 = Haste / Attack Speed (fallback only) | <0 = Zero-Damage / Defense / Heal / Anti-Damage
+	local AUGMENT_DMG_RANK = {
+		-- Tier 1: Pure % Damage / Damage-Taken Amplification / Scaling Multipliers
+		WorldCuttingSlash = 1150,
+		Useless = 1100,
+		BloodManipulation = 980,
+		VowOfExposure = 940,
+		VowOfSacrifice = 920,
+		InTheZone = 900,
+		ContractKiller = 880,
+		TwentyFingers = 860,
+		LimitBreak = 840,
+		NoDefence = 830,
+		MahoragasWheel = 820,
+		HardWork = 800,
+		TooSlow = 780,
+		GradePromotion = 760,
+		OpeningStrike = 740,
+		RecklessOutput = 720,
+		Overtime = 700,
+		CleanExorcism = 690,
+		RatioTechnique = 680,
+		HungryWorm = 670,
+		Shame = 650,
+		Momentum = 640,
+		ChipAway = 630,
+		Underdog = 620,
+		FinishingBlow = 610,
+		TheHonoredOne = 600,
+		AdaptiveCleave = 590,
+		CloseQuarters = 580,
+		Adrenaline = 570,
+		FireSky = 560,
+		LightPrison = 555,
+		SharpenedTechnique = 540,
+		Grade4Pride = 530,
+		RedKnightsFury = 520,
 
-	local AUGMENT_A_TIER = {
-		Overtime = 175,
-		MaximumOutputRed = 175,
-		RecklessOutput = 172,
-		CleanExorcism = 170,
-		RedRicochet = 170,
-		ChipAway = 168,
-		SpreadingWeb = 168,
-		CloseQuarters = 165,
-		Brood = 165,
-		Underdog = 162,
-		FinishingBlow = 160,
-		Relentless = 160,
-		LightPrison = 158,
-		FireSky = 155,
-		GravityWell = 155,
-		OpeningStrike = 150,
-		Rupture = 150,
-		Momentum = 148,
-		ThunderToll = 148,
-		Adrenaline = 145,
-		Hive = 145,
-		Shame = 142,
-		DaggerFan = 142,
+		-- Tier 2: Direct Extra-Hit / DoT / Summon DPS (always beats Haste & Utility)
+		MiniSukuna = 480,
+		BouncingPurple = 470,
+		HollowTechnique = 465,
+		CursedEcho = 460,
+		WingKing = 455,
+		MiniEso = 450,
+		MiniBlackHole = 445,
+		MiniDive = 440,
+		DivineGeneral = 435,
+		PillarsOfLight = 430,
+		SoulCleave = 425,
+		BlueKnightsWill = 420,
+		LingeringCuts = 415,
+		TwinSlice = 410,
+		ShrineQuake = 405,
+		Supernova = 400,
+		Afterimage = 395,
+		Avalanche = 390,
+		CursedKindling = 385,
+		ShortTemper = 380,
+		BirdStrike = 375,
+		DismantleGrid = 370,
+		LittleBrother = 365,
+		Resonance = 360,
+		CursedFinisher = 355,
+		CursedFireworks = 350,
+		Hairpin = 345,
+		ThunderToll = 340,
+		CometTail = 335,
+		Strike = 330,
+		CursedWake = 325,
+		VectorLines = 320,
+		LivingVolcano = 315,
+		Hatchlings = 310,
+		Brood = 305,
+		Overflow = 300,
+		SpreadingWeb = 295,
+		ChainExorcism = 290,
+		RevealingOnesHand = 285,
+		Relentless = 282,
+		DeathPenalty = 280,
+		Wildfire = 210,
+		Rupture = 205,
+		UltimateMechamaru = 275,
+		MythicalBeastAmber = 270,
+		KenjakusExperiment = 250,
+		MaximumOutputRed = 240,
+		CollisionCourse = 235,
+		RedRicochet = 230,
+		DaggerFan = 225,
+		Cornered = 220,
+		BlueMine = 215,
+		CursedFootprints = 210,
+		CursedSplash = 205,
+		Pinball = 200,
+		Liftoff = 195,
+		GrandEntrance = 185,
+		Hive = 180,
+		PackInstinct = 175,
+		Culling = 170,
+
+		-- Tier 3: Attack Speed / Ability Haste / CD Reduction (fallback ONLY when no Damage card is offered)
+		FasterStrikes = 165,
+		AcceleratingSorcery = 155,
+		VowOfHaste = 145,
 		TechniqueRelay = 140,
-		ExorcistsRhythm = 138,
-		Pinball = 138,
-		CursedWake = 135,
-		Strike = 135,
-		CursedSplash = 132,
-		LivingVolcano = 132,
-		CursedFinisher = 130,
-		Resonance = 128,
-		RedRetaliation = 128,
-		SharpenedTechnique = 125,
-		PackInstinct = 125,
-		Drills = 122,
-		Juggernaut = 122,
-		OnigiriSalmon = 120,
-		OnigiriTunaMayo = 120,
-		OnigiriKelp = 120,
-		CometTail = 120,
-		CollisionCourse = 118,
-		FasterStrikes = 115,
-		ChainDraw = 115,
-		QuickHands = 112,
-		Encore = 112,
-		Liftoff = 110,
-		AwakeningRush = 108,
-		ExtendedSentence = 108,
-		BlueMine = 106,
-		BirdStrike = 105,
-		ObjectionSustained = 105,
-		Hairpin = 104,
-		RevealingOnesHand = 104,
-		RunningGag = 102,
-		Overflow = 100,
-		SacrificeRite = 100,
-		ChainExorcism = 98,
-		VampiricTechnique = 98,
-		Overdrive = 96,
-		IdleDeathGamble = 95,
-		MythicalBeastAmber = 92,
-		KineticHarvest = 92,
-		CursedCorpse = 88,
-		CurseSwarm = 86,
-		AbsoluteZero = 85,
-		SwallowedFinger = 82,
-		CursedFootprints = 80,
-		LittleBrother = 78,
-		MiniBlackHole = 75,
-		CursedFireworks = 72,
-		Grade4Pride = 70,
-		Culling = 68,
-		CursedToolCache = 65,
-		RuleAddition = 64,
-		GrandEntrance = 60,
-		Copy = 58,
-		Shatterpoint = 55,
-		CursedSpeechBlastAway = 50,
-		SecondChance = 48,
-		Cocoon = 45,
-		ReverseReflex = 38,
+		DivergentFist = 135,
+		Drills = 125,
+		OnigiriSalmon = 115,
+		OnigiriTunaMayo = 115,
+		OnigiriKelp = 115,
+		QuickHands = 110,
+		ChainDraw = 105,
+		ExorcistsRhythm = 95,
+		Encore = 85,
+		RedRetaliation = 80,
+
+		-- Tier 4: Zero-Damage Utility / Defense / Heal / Speed / Team-Gimmick / Anti-Damage (never picked over Damage/Haste)
+		ReverseOutput = -3000,
+		ToughCrowd = -2200,
+		SwallowedFinger = -1800,
+		Possession = -1600,
+		BlackSparkRhythm = -1400,
+		PrisonRealm = -1200,
+		NegativeEnergy = -900,
+		LongShot = -650,
+		InfiniteDistance = -600,
+		Overdrive = -380,
+		Heavyweight = -360,
+		StrawDoll = -360,
+		BoogieWoogie = -350,
+		CursedSpeechBlastAway = -350,
+		Escort = -350,
+		Lifeline = -350,
+		CursedClothesline = -350,
+		OutflowBurst = -350,
+		ReverseRhythm = -350,
+		FortifiedBody = -340,
+		AlienPhysique = -340,
+		ExtendedSentence = -340,
+		NumbingStrike = -340,
+		HypeMan = -340,
+		CurseManipulation = -330,
+		AbsoluteZero = -330,
+		MyBestFriend = -330,
+		Mimicry = -330,
+		LuckyDrops = -320,
+		Scavenger = -320,
+		Shatterpoint = -320,
+		SealedObject = -320,
+		VampiricTechnique = -310,
+		ReverseReflex = -310,
+		Afterglow = -310,
+		EmberFeast = -310,
+		BreathingRoom = -310,
+		SecondWind = -310,
+		GravityWell = -310,
+		IdleTransfiguration = -310,
+		ObjectionSustained = -310,
+		SimpleDomain = -300,
+		Cocoon = -300,
+		Scatter = -300,
+		Resolve = -300,
+		SecondChance = -290,
+		LastStandVeil = -290,
+		SwiftStep = -290,
+		FlashStep = -290,
+		AudienceParticipation = -290,
+		Tailwind = -285,
+		InfinityGuard = -280,
+		DecoyPuppet = -280,
+		KineticHarvest = -270,
+		CursedToolCache = -270,
+		IdleDeathGamble = -260,
+		DontMove = -260,
+		CursedWomb = -260,
+		Copy = -250,
+		RuleAddition = -250,
+		AwakeningRush = -240,
+		DomainAmplifier = -190,
 	}
 
-	local AUGMENT_PENALTY = {
-		ReverseOutput = -900,
-		InfiniteDistance = -480,
-		PrisonRealm = -180,
-		Possession = -160,
-		ToughCrowd = -140,
-		NegativeEnergy = -120,
-		BlackSparkRhythm = -110,
-		LongShot = -80,
-		OutflowBurst = -60,
-		Escort = -40,
-		Lifeline = -40,
-		StrawDoll = -40,
-		HypeMan = -35,
-	}
+	local AUGMENT_S_TIER = AUGMENT_DMG_RANK
+	local AUGMENT_A_TIER = {}
+	local AUGMENT_PENALTY = {}
 
 	local function getCurrentAgentId(): string?
 		local ac = GameBridge:GetCachedController("Agent/AgentController", false)
@@ -4381,99 +4417,130 @@ local PVERun = (function()
 				local alreadyCollected = hasAlreadyPickedForGems(cardId, idxData, augIdxMod)
 				local needsGems = not alreadyCollected
 
-				-- Damage-First baseline: keep tier base modest so strong Gold/Silver DMG cards beat utility Prismatics
-				local combatScore = (tier == "Prismatic" and 90) or (tier == "Gold" and 55) or 20
+				-- Strict Damage-Only scoring: NEVER inflate non-damage Prismatics/Utilities above Damage cards
+				local tierBase = (tier == "Prismatic" and 4) or (tier == "Gold" and 2) or 1
+				local knownRank = AUGMENT_DMG_RANK[cardId]
+				local combatScore = tierBase
+
+				if cardId == "VowOfSolitude" then
+					knownRank = isSolo and 1050 or -500
+				elseif cardId == "BrothersRage" then
+					knownRank = isSolo and -450 or 260
+				elseif cardId == "Formation" then
+					knownRank = isSolo and -450 or 380
+				elseif cardId == "UnbrokenCircle" then
+					knownRank = 360
+				elseif cardId == "CurseSwarm" then
+					knownRank = 260
+				elseif cardId == "CursedCorpse" then
+					knownRank = 240
+				elseif cardId == "SacrificeRite" then
+					knownRank = 340
+				elseif cardId == "RunningGag" then
+					knownRank = 230
+				elseif cardId == "Juggernaut" then
+					knownRank = 185
+				end
+
+				local agentMatchBonus = 0
+				local wrongAgentPenalty = 0
+				local hasDmgPenalty = false
+				local inferredDmg = 0
+
 				if def then
-					local hasDmgPenalty = false
 					if type(def.Stats) == "table" then
 						for statK, statV in pairs(def.Stats) do
 							if type(statV) == "number" then
 								if statK == "Damage" then
 									if statV >= 0 then
-										combatScore += 850 * statV
+										inferredDmg += 1400 * statV
 									else
 										hasDmgPenalty = true
-										combatScore += 950 * statV
+										inferredDmg += 2400 * statV
 									end
-								elseif statK == "AbilityHaste" then
-									combatScore += 5.5 * statV
+								elseif statK == "DamageFactor" and statV < 1 then
+									hasDmgPenalty = true
+									inferredDmg -= 3000 * (1 - statV)
 								elseif statK == "M1Speed" then
-									combatScore += 320 * statV
-								elseif statK == "AwakeningGain" then
-									combatScore += 200 * statV
-								elseif statK == "AwakeningDuration" then
-									combatScore += 150 * statV
+									inferredDmg += 300 * statV
+								elseif statK == "AbilityHaste" then
+									inferredDmg += 3.0 * statV
 								elseif statK == "Cooldown" then
-									combatScore -= 420 * statV
-								elseif statK == "Speed" then
-									combatScore += 90 * statV
-								elseif statK == "Recover" then
-									combatScore += 12 * statV
-								elseif statK == "MaxHealth" then
-									if statV >= 0 then
-										combatScore += 35 * statV
-									else
-										combatScore += ((hpRatio < 0.45) and 220 or 45) * statV
-									end
+									inferredDmg -= 220 * statV
 								end
 							end
 						end
 					end
-					if type(def.Params) == "table" then
+					if type(def.Params) == "table" and knownRank == nil then
 						local pr = def.Params
 						if type(pr.Bonus) == "number" then
-							combatScore += 480 * pr.Bonus
+							inferredDmg += 700 * pr.Bonus
 						end
 						if type(pr.Damage) == "number" and type(pr.Bonus) ~= "number" and pr.Damage > 0 then
-							combatScore += (pr.Damage <= 1 and (520 * pr.Damage) or math.min(pr.Damage * 3.5, 95))
+							if pr.Damage <= 0.65 then
+								inferredDmg += 700 * pr.Damage
+							else
+								inferredDmg += math.min(pr.Damage * 8.0, 260)
+							end
 						end
-						if type(pr.WeeklyMaxDamage) == "number" and pr.WeeklyMaxDamage > 0 then
-							combatScore += math.min(pr.WeeklyMaxDamage * 2.2, 260)
+						if type(pr.MaxBonus) == "number" and pr.MaxBonus > 0 and pr.MaxBonus <= 1 then
+							inferredDmg += 450 * pr.MaxBonus
+						end
+						if type(pr.MaxDamage) == "number" and pr.MaxDamage > 0 and pr.MaxDamage <= 1 then
+							inferredDmg += 450 * pr.MaxDamage
 						end
 						if type(pr.DamageTaken) == "number" and pr.DamageTaken > 0 then
-							combatScore += 420 * pr.DamageTaken
-						end
-						if type(pr.AbilityHaste) == "number" or type(pr.SlotHaste) == "number" or type(pr.Cap) == "number" then
-							local hv = tonumber(pr.AbilityHaste or pr.SlotHaste or pr.Cap) or 0
-							combatScore += 3.2 * hv
-						end
-						if type(pr.Seconds) == "number" or type(pr.CooldownCut) == "number" then
-							combatScore += 35 * (tonumber(pr.Seconds or pr.CooldownCut) or 0)
+							inferredDmg += 650 * pr.DamageTaken
 						end
 						if type(pr.DamageFactor) == "number" and pr.DamageFactor < 1 then
 							hasDmgPenalty = true
-							combatScore -= 900 * (1 - pr.DamageFactor)
+							inferredDmg -= 3000 * (1 - pr.DamageFactor)
 						end
 					end
 					if type(def.Agent) == "string" and def.Agent ~= "" then
 						if curAgent and def.Agent == curAgent then
-							combatScore += hasDmgPenalty and 30 or 180
+							local isDmgOrHaste = (not hasDmgPenalty) and (((knownRank or inferredDmg) > 50))
+							agentMatchBonus = isDmgOrHaste and 35 or 0
 						else
-							combatScore -= 450
+							wrongAgentPenalty = -2000
 						end
 					end
-					if def.Vow == true and not AUGMENT_S_TIER[cardId] and not AUGMENT_A_TIER[cardId] then
-						combatScore -= (hpRatio < 0.35) and 40 or 0
+				end
+
+				if knownRank ~= nil then
+					combatScore += knownRank + agentMatchBonus + wrongAgentPenalty
+				else
+					-- Unknown / future card: check Stats & Description dynamically for pure damage vs non-damage
+					local descLow = string.lower(tostring((def and def.Description) or ""))
+					local mentionsDmg = (string.find(descLow, "damage", 1, true) ~= nil)
+						or (string.find(descLow, "black flash", 1, true) ~= nil)
+						or (string.find(descLow, "cleave", 1, true) ~= nil)
+						or (string.find(descLow, "burn", 1, true) ~= nil)
+					local isSelfHealOrDefOnly = (not mentionsDmg or string.find(descLow, "damage taken", 1, true) ~= nil)
+						and (
+							string.find(descLow, "heal", 1, true) ~= nil
+							or string.find(descLow, "max health", 1, true) ~= nil
+							or string.find(descLow, "less damage", 1, true) ~= nil
+							or string.find(descLow, "speed", 1, true) ~= nil
+						)
+					if inferredDmg ~= 0 then
+						combatScore += inferredDmg
+					elseif mentionsDmg and not isSelfHealOrDefOnly then
+						combatScore += 220
+					else
+						combatScore -= 260
 					end
+					combatScore += agentMatchBonus + wrongAgentPenalty
 				end
 
-				if cardId == "VowOfSolitude" then
-					combatScore += isSolo and 340 or -120
-				elseif cardId == "Formation" then
-					combatScore += isSolo and 10 or 75
-				elseif isSolo and (cardId == "BrothersRage" or cardId == "HypeMan" or cardId == "OutflowBurst" or cardId == "Lifeline" or cardId == "Escort" or cardId == "StrawDoll" or cardId == "Mimicry") then
-					combatScore -= 120
-				end
-
-				combatScore += (AUGMENT_PENALTY[cardId] or AUGMENT_S_TIER[cardId] or AUGMENT_A_TIER[cardId] or 0)
-				if (entry.stacks or 1) > 1 then
+				if (entry.stacks or 1) > 1 and combatScore > 0 then
 					combatScore += 18
 				end
 
-				-- Always pick strongest damage/DPS card first; Gems/Fresh only break near-equal ties!
+				-- Pure Damage wins; gems & fresh only break near-equal ties (never flip Damage vs Non-Damage!)
 				local totalScore = combatScore
 				if needsGems then
-					totalScore += gemPayout * 2 + (freshLookup[idx] and 3 or 1)
+					totalScore += gemPayout * 0.25 + (freshLookup[idx] and 0.4 or 0.1)
 				end
 
 				if totalScore > bestScore then
@@ -4489,7 +4556,8 @@ local PVERun = (function()
 			end
 		end
 
-		if hpRatio <= 0.18 and bestCombatScore < 140 then
+		-- Strictly prioritize Damage & DPS; ONLY heal when low HP and literally ZERO positive Damage/DPS/Haste cards exist
+		if hpRatio <= 0.16 and bestCombatScore <= 0 then
 			return 0, "Reverse Cursed Technique (Heal)", false, 0
 		end
 
@@ -4505,43 +4573,65 @@ local PVERun = (function()
 			return
 		end
 		local rev = tostring(offer.revision or 0)
-		local key = tostring(offer.offerId) .. ":" .. tostring(offer.pickNumber) .. ":" .. rev .. ":" .. tostring(offer.endsAt or 0)
+		local offerId = offer.offerId
+		local key = tostring(offerId) .. ":" .. tostring(offer.pickNumber or 1) .. ":" .. rev
 		if not forceNow and key == lastAugmentPickKey then
 			return
 		end
 		lastAugmentPickKey = key
 
-		local offerId = offer.offerId
-		local function trySendPick(isRetry: boolean): boolean
+		local function trySendPick(isRetry: boolean): (boolean, boolean)
 			if not running or (not forceNow and not config.AutoPickAugment) then
-				return false
+				return false, false
 			end
 			if currentOffer == nil or currentOffer.offerId ~= offerId or tostring(currentOffer.revision or 0) ~= rev then
-				return false
+				return false, false
 			end
-			local net = GameBridge:GetNetwork("PVERun", true, 1.0)
-			if not (net and net.AugmentPick and type(net.AugmentPick.send) == "function") then
-				return false
-			end
+
 			local chosenIndex, chosenLabel, needsGems, gemAmt = scoreAugmentOffer(offer)
-			local ok = pcall(function()
-				net.AugmentPick.send({
-					offerId = offerId,
-					index = chosenIndex,
-				})
-			end)
-			if ok then
+			local st = readRunUiState()
+			if not forceNow and type(st) == "table" and st.augmentOffer ~= nil and st.augmentOffer ~= false then
+				if st.augmentPending and st.augmentPending ~= false and not isRetry then
+					return false, true
+				end
+			end
+
+			local sent = false
+			-- Prefer game's official UI Store handler first (syncs augmentPending, checks Reveal lock v_u_27, plays SFX)
+			if not forceNow and type(st) == "table" and type(st.sendAugmentPick) == "function" and type(st.augmentOffer) == "table" and st.augmentOffer.offerId == offerId then
+				local uiIdx = (chosenIndex == 0) and (#offer.cards + 1) or chosenIndex
+				pcall(st.sendAugmentPick, uiIdx)
+				local stAfter = readRunUiState()
+				if type(stAfter) == "table" and stAfter.augmentPending and stAfter.augmentPending ~= false then
+					sent = true
+				end
+			end
+
+			if not sent then
+				local net = GameBridge:GetNetwork("PVERun", true, 1.0)
+				if not (net and net.AugmentPick and type(net.AugmentPick.send) == "function") then
+					return false, false
+				end
+				sent = pcall(function()
+					net.AugmentPick.send({
+						offerId = offerId,
+						index = chosenIndex,
+					})
+				end)
+			end
+
+			if sent then
 				if chosenIndex > 0 then
 					sessionPickedAugments[chosenLabel] = true
 				end
-				local suffix = needsGems and string.format(" (+%d Gem)", gemAmt) or " (Best Fit)"
+				local suffix = needsGems and string.format(" (+%d Gem)", gemAmt) or " (Max DMG)"
 				lastPickSummary = chosenLabel .. suffix
 				if not isRetry and notifyCb then
 					notifyCb("Auto Augment", "Picked " .. lastPickSummary, Color3.fromRGB(52, 211, 153), 2.5)
 				end
-				return true
+				return true, false
 			end
-			return false
+			return false, false
 		end
 
 		if forceNow then
@@ -4551,51 +4641,75 @@ local PVERun = (function()
 
 		task.spawn(function()
 			local startedAt = os.clock()
-			local visibleAt = (offer.title ~= nil) and startedAt or 0
-			local fallbackDelay = (offer.title ~= nil) and 0.9 or 2.25
+			local nCards = #offer.cards
+			-- Exact game UI reveal durations (Config.Augments.Motion + Reveal.SettleSeconds):
+			-- RevealDelay=1.5 (when title==nil), SealedFade=0.2 + (nCards-1)*0.55 + Charge=0.4 + Materialize=0.32 + Ready=0.1
+			local revealDelay = (offer.title ~= nil) and 0 or 1.55
+			local settleSec = 0.2 + math.max(nCards - 1, 0) * 0.55 + 0.4 + 0.32 + 0.35
+			local minStartGrace = (offer.title ~= nil) and 3.25 or 0
+			local visibleAt = 0
+			local sawInStore = false
+			local falseStoreStreak = 0
+
 			while running and config.AutoPickAugment do
 				if currentOffer == nil or currentOffer.offerId ~= offerId or tostring(currentOffer.revision or 0) ~= rev then
+					if lastAugmentPickKey == key then
+						lastAugmentPickKey = ""
+					end
 					return
 				end
+
 				local now = os.clock()
 				local elapsed = now - startedAt
 				local serverNow = 0
 				pcall(function()
 					serverNow = Workspace:GetServerTimeNow()
 				end)
-				local endsAt = tonumber(offer.endsAt) or 0
+				local activeOffer = currentOffer or offer
+				local endsAt = tonumber(activeOffer.endsAt) or 0
 				local remaining = (endsAt > 0 and serverNow > 0) and (endsAt - serverNow) or 99
-				if remaining <= 2.2 then
+				if remaining <= 2.0 then
 					break
 				end
 
 				local st = readRunUiState()
-				if type(st) == "table" and st.augmentOffer ~= nil then
-					if st.augmentOffer == false then
-						return
-					end
-					if type(st.augmentOffer) == "table" and st.augmentOffer.offerId == offerId then
-						if st.augmentOfferHidden ~= true then
-							if visibleAt == 0 then
-								visibleAt = now
-							end
-							if (now - visibleAt) >= 0.65 then
-								break
-							end
+				if type(st) == "table" and type(st.augmentOffer) == "table" and st.augmentOffer.offerId == offerId then
+					sawInStore = true
+					falseStoreStreak = 0
+					if st.augmentOfferHidden ~= true and st.augmentRerolling ~= true then
+						if visibleAt == 0 then
+							visibleAt = now
 						end
+						if (now - visibleAt) >= settleSec and elapsed >= minStartGrace then
+							break
+						end
+					else
+						visibleAt = 0
 					end
-				elseif elapsed >= fallbackDelay then
+				elseif type(st) == "table" and st.augmentOffer == false then
+					-- Do NOT abort on t=0 before PlaceClient writes st.augmentOffer (that caused lost cards!)
+					if sawInStore and not st.augmentRerolling and elapsed >= 1.5 then
+						falseStoreStreak += 1
+						if falseStoreStreak >= 3 then
+							currentOffer = nil
+							return
+						end
+					elseif elapsed >= (revealDelay + settleSec + 0.5) and elapsed >= minStartGrace then
+						break
+					end
+				elseif elapsed >= (revealDelay + settleSec + 0.5) and elapsed >= minStartGrace then
 					break
 				end
 
-				if elapsed >= 4.2 then
+				if elapsed >= 5.5 then
 					break
 				end
 				task.wait(0.12)
 			end
 
-			if trySendPick(false) then
-				task.delay(1.8, function()
+			local sent, pendingAlready = trySendPick(false)
+			if sent or pendingAlready then
+				task.delay(1.35, function()
 					if not running or not config.AutoPickAugment then
 						return
 					end
@@ -4603,6 +4717,10 @@ local PVERun = (function()
 						trySendPick(true)
 					end
 				end)
+			else
+				if lastAugmentPickKey == key then
+					lastAugmentPickKey = ""
+				end
 			end
 		end)
 	end
@@ -4976,8 +5094,17 @@ local PVERun = (function()
 			if pveRun.AugmentRejected and type(pveRun.AugmentRejected.listen) == "function" then
 				pveRun.AugmentRejected.listen(function(pkt)
 					if running and type(pkt) == "table" and currentOffer and pkt.offerId == currentOffer.offerId then
-						if pkt.code == "NoOffer" or pkt.code == "StaleOffer" then
+						if pkt.code == "NoOffer" or pkt.code == "StaleOffer" or pkt.code == "Expired" then
 							currentOffer = nil
+						else
+							-- Transient reject (e.g. RateLimited / Purchasing): clear lock and re-pick after short settle
+							local retryOffer = currentOffer
+							lastAugmentPickKey = ""
+							task.delay(0.55, function()
+								if running and config.AutoPickAugment and currentOffer == retryOffer then
+									dispatchAugmentOfferPick(retryOffer, false)
+								end
+							end)
 						end
 					end
 				end)
@@ -5093,14 +5220,9 @@ local PVERun = (function()
 	function RunMod:ForcePickBestAugment(): (boolean, string)
 		local offer = currentOffer
 		if not offer then
-			local okCtrl, rc = pcall(function()
-				return GameBridge:GetCachedController("RunController", true)
-			end)
-			if okCtrl and type(rc) == "table" and rc.Store and type(rc.Store.GetState) == "function" then
-				local st = rc.Store:GetState()
-				if type(st) == "table" and type(st.augmentOffer) == "table" then
-					offer = st.augmentOffer
-				end
+			local st = readRunUiState()
+			if type(st) == "table" and type(st.augmentOffer) == "table" then
+				offer = st.augmentOffer
 			end
 		end
 		if type(offer) ~= "table" or type(offer.cards) ~= "table" or #offer.cards == 0 then
@@ -5181,7 +5303,7 @@ local PVERun = (function()
 		local sumUiStr = isRunEnded() and (sumReady and "Menu Ready" or sumReason) or "In Run"
 		local offerStr = (type(currentOffer) == "table" and type(currentOffer.cards) == "table") and (tostring(#currentOffer.cards) .. " cards open") or "None"
 		return string.format(
-			"Place: %s | Run: %s\nDecision: %s (%s) | Offer: %s | Last Pick: %s\nAuto Replay: %s (%s) | Auto Card (Damage Priority): %s | Skip: %s | Revive: %s",
+			"Place: %s | Run: %s\nDecision: %s (%s) | Offer: %s | Last Pick: %s\nAuto Replay: %s (%s) | Auto Card (Strict DMG Only): %s | Skip: %s | Revive: %s",
 			placeStr,
 			runStr,
 			decStr,
@@ -5330,7 +5452,7 @@ local PVECombat = (function()
 		manualEvadeUntil = 0,
 		lastHoverActive = false,
 		skillSlotCursor = 1,
-		slotFailUntil = {} :: { [number]: number },
+		slotFailUntil = {} :: { [any]: number },
 		gearBackoffUntil = 0,
 		hasReadyGear = false,
 		flankSign = 1,
@@ -5340,6 +5462,39 @@ local PVECombat = (function()
 		skillCommitTarget = nil :: Model?,
 		skillCommitStartHp = 0,
 		skillCommitSkill = "",
+		skillCommitIgnoreEarlyHp = false,
+		skillCommitAimMode = "None",
+		skillCommitRange = 24,
+		skillCommitKeepGrounded = false,
+		targetDownModel = nil :: Model?,
+		targetWasRagdolled = false,
+		targetRagdollAt = 0,
+		targetGetUpIFrameUntil = 0,
+		targetHoldReason = "",
+		targetHoldSkills = false,
+		targetHoldAllAttacks = false,
+		blackFlashMeter = 0,
+		energyEmpowered = false,
+		lastEnergyToggleAt = 0,
+		pendingVariantSlot = 0,
+		pendingVariantSkill = "",
+		pendingVariantEnergy = nil :: boolean?,
+		pendingVariantUntil = 0,
+		ownIncompleteShrineStartAt = 0,
+		ownIncompleteShrineUntil = 0,
+		ownIncompleteShrineOrigin = nil :: Vector3?,
+		chantingActive = false,
+		chantStartedAt = 0,
+		lastChantReleaseAt = 0,
+		chargeTargetHoldSec = 0.30,
+		chargeAbilityName = "",
+		nailVolleyCastAt = 0,
+		lastMaxBlueCastAt = 0,
+		lastRetrialTryAt = 0,
+		lastAwakenOverrideAt = 0,
+		tempCamLockActive = false,
+		hudStoreRef = nil :: any,
+		hotbarStoreRef = nil :: any,
 		activeTargetModel = nil :: Model?,
 		activeTargetHp = 0,
 		chargeStartedAt = 0,
@@ -5363,6 +5518,8 @@ local PVECombat = (function()
 		domainStatusLabel = "Clear",
 		cachedGojoHazard = nil :: any,
 		gojoHoldOffUntil = 0,
+		purpleBurstDoneUntil = 0,
+		wasUsingPurpleCover = false,
 		gojoMineZones = {} :: { Vector3 },
 		orbitAngle = 0,
 		lastOrbitAt = 0,
@@ -5732,7 +5889,8 @@ local PVECombat = (function()
 				end
 			end
 		end
-		local safeY = math.max(groundY + minHeightAboveFloor, avoidPos.Y + 18)
+		local cappedAvoidY = math.min(avoidPos.Y, groundY + 34)
+		local safeY = math.clamp(math.max(groundY + minHeightAboveFloor, cappedAvoidY + 14), groundY + 4, groundY + 75)
 		return Vector3.new(candidate.X, safeY, candidate.Z)
 	end
 
@@ -5761,7 +5919,8 @@ local PVECombat = (function()
 			local m2 = Vector3.new(cand2.X - myPos.X, 0, cand2.Z - myPos.Z).Magnitude
 			picked = (m2 < m1) and cand2 or cand1
 		end
-		local safeY = math.max(groundY + minH, originPos.Y + 24)
+		local cappedOriginY = math.min(originPos.Y, groundY + 34)
+		local safeY = math.clamp(math.max(groundY + minH, cappedOriginY + 16), groundY + 4, groundY + 75)
 		return Vector3.new(picked.X, safeY, picked.Z)
 	end
 
@@ -5836,7 +5995,9 @@ local PVECombat = (function()
 		local bossAttr = model:GetAttribute(nc.BossTitleAttribute or "NPCBossTitle")
 		local isBoss = (type(bossAttr) == "string" and bossAttr ~= "")
 		local isBurrowed = model:GetAttribute(nc.BurrowedAttribute or "NPCBurrowed") == true
-		return true, root, hum, hp, maxHp or hp, isBoss, isBurrowed
+		local hurtboxInst = model:FindFirstChild(nc.HurtboxName or "NPCHurtbox")
+		local hurtbox = (hurtboxInst and hurtboxInst:IsA("BasePart")) and hurtboxInst or nil
+		return true, root, hum, hp, maxHp or hp, isBoss, isBurrowed, hurtbox
 	end
 
 	local function findBestEnemy(myPos: Vector3): any
@@ -5854,20 +6015,29 @@ local PVECombat = (function()
 				return
 			end
 			seen[inst] = true
-			local ok, root, hum, hp, maxHp, isBoss, isBurrowed = isValidEnemy(inst, nc)
+			local ok, root, hum, hp, maxHp, isBoss, isBurrowed, hurtbox = isValidEnemy(inst, nc)
 			if ok and root then
 				if isBoss then
 					anyBoss = true
 				end
+				local aimP = hurtbox or root
+				local isHidden = (inst:GetAttribute(nc.HideHealthAttribute or "NPCHideHealth") == true)
+					or (inst:GetAttribute("WeeklySukunaHidden") == true)
+				local isDownQ = (inst:GetAttribute("Ragdoll") == true)
+					or (inst:GetAttribute(nc.PhysicsControlledAttribute or "NPCPhysicsControlled") == true)
+					or (inst:GetAttribute("Grabbed") == true)
 				table.insert(candidates, {
 					model = inst,
 					root = root,
+					hurtbox = hurtbox,
 					hum = hum,
 					hp = hp,
 					maxHp = maxHp,
 					isBoss = isBoss,
 					isBurrowed = isBurrowed,
-					dist = (root.Position - myPos).Magnitude,
+					isHidden = isHidden,
+					isDownQuick = isDownQ,
+					dist = (aimP.Position - myPos).Magnitude,
 				})
 			end
 		end
@@ -5892,8 +6062,14 @@ local PVECombat = (function()
 		end
 
 		table.sort(candidates, function(a, b)
+			if a.isHidden ~= b.isHidden then
+				return not a.isHidden
+			end
 			if a.isBurrowed ~= b.isBurrowed then
 				return not a.isBurrowed
+			end
+			if (not a.isBoss and not b.isBoss) and (a.isDownQuick ~= b.isDownQuick) and math.abs(a.dist - b.dist) <= 40 then
+				return not a.isDownQuick
 			end
 			return a.dist < b.dist
 		end)
@@ -5962,11 +6138,11 @@ local PVECombat = (function()
 	end
 
 	local function shouldForbidDomainInRotation(): boolean
-		-- Never use full Domain skills across any PVE map (Bosses or Mobs) to maximize farm speed and avoid Domain Clash delays
+		-- Forbid full Barrier Domains across all PVE maps; only allow fast Special CE variants (Incomplete Shrine / 0.2s Domain)
 		return true
 	end
 
-	local function isHotbarEntryOnCooldown(entry: any, data: any, cc: any): boolean
+	local function isHotbarEntryOnCooldown(entry: any, data: any, cc: any, forceUseCE: boolean?): boolean
 		if not cc or type(cc.Check) ~= "function" then
 			return false
 		end
@@ -5976,7 +6152,12 @@ local PVECombat = (function()
 		local ceName = ceVar.CECDName or entrySettings.CECDName or hs.CECDName
 		local char = LocalPlayer and LocalPlayer.Character
 		local ceSwapLocked = LocalPlayer and LocalPlayer:GetAttribute("CESwapLock") ~= nil
-		local useCE = (type(ceName) == "string" and ceName ~= "" and char and char:GetAttribute("Energy") and not ceSwapLocked) and true or false
+		local useCE: boolean
+		if forceUseCE ~= nil then
+			useCE = (forceUseCE == true) and (type(ceName) == "string" and ceName ~= "")
+		else
+			useCE = (type(ceName) == "string" and ceName ~= "" and char and char:GetAttribute("Energy") and not ceSwapLocked) and true or false
+		end
 		local charges = useCE and (tonumber(ceVar.CECharges or entrySettings.CECharges or hs.CECharges) or 1) or 1
 		local cdName = (useCE and ceName) or (type(data) == "table" and data.CooldownName) or (type(entry) == "table" and entry.Name) or ""
 		if cdName == "" then
@@ -6028,47 +6209,1149 @@ local PVECombat = (function()
 		return okSt and st == true
 	end
 
+	local function isAbilityOnCooldown(ac: any, cc: any, abilityName: string, forceUseCE: boolean?): boolean
+		if not cc or type(cc.Check) ~= "function" then
+			return false
+		end
+		local cdName = abilityName
+		local charges = 1
+		if ac and type(ac.GetAbilityData) == "function" then
+			local okD, data = pcall(ac.GetAbilityData, ac, abilityName)
+			if okD and type(data) == "table" then
+				local hs = type(data.HotbarSettings) == "table" and data.HotbarSettings or {}
+				local ceName = hs.CECDName
+				local char = LocalPlayer and LocalPlayer.Character
+				local useCE: boolean
+				if forceUseCE ~= nil then
+					useCE = (forceUseCE == true) and (type(ceName) == "string" and ceName ~= "")
+				else
+					useCE = (ceName and char and char:GetAttribute("Energy")) and true or false
+				end
+				charges = useCE and (tonumber(hs.CECharges) or 1) or 1
+				cdName = (useCE and ceName) or data.CooldownName or abilityName
+			end
+		end
+		local okCd, cdRes = pcall(function()
+			return (charges > 1 and type(cc.CheckCharges) == "function") and cc:CheckCharges(cdName, charges) or cc:Check(cdName)
+		end)
+		return okCd and (cdRes == true)
+	end
+
+	local function isDeltaXMobile(): boolean
+		if not UserInputService.TouchEnabled then
+			return false
+		end
+		local execName = ""
+		pcall(function()
+			local okG, genv = pcall(function()
+				return getgenv and getgenv()
+			end)
+			local fn = (okG and type(genv) == "table" and (genv.identifyexecutor or genv.getexecutorname))
+				or rawget(_G, "identifyexecutor")
+				or rawget(_G, "getexecutorname")
+			if type(fn) ~= "function" then
+				local okF, fenv = pcall(function()
+					return getfenv and getfenv(0)
+				end)
+				if okF and type(fenv) == "table" then
+					fn = fenv.identifyexecutor or fenv.getexecutorname
+				end
+			end
+			if type(fn) == "function" then
+				execName = string.lower(tostring(fn() or ""))
+			end
+		end)
+		if string.find(execName, "delta", 1, true) ~= nil then
+			return true
+		end
+		return (not UserInputService.KeyboardEnabled) and (not UserInputService.MouseEnabled)
+	end
+
+	local sp = {}
+
+	sp.COMMIT_SPECS = {
+		DismantleNet = { sec = 1.15, ceSec = 4.25, minSec = 0.28, ceMinSec = 0.55, ignoreEarlyHp = true, aimMode = "Face3D", range = 80, keepGrounded = false },
+		Divinity = { sec = 0.85, ceSec = 11.2, minSec = 0.25, ceMinSec = 0.65, ignoreEarlyHp = true, aimMode = "Face3D", range = 90, keepGrounded = false },
+		NewShrine = { sec = 6.1, ceSec = 6.1, minSec = 0.55, ceMinSec = 0.55, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 95, keepGrounded = true },
+		ImaginaryPurple = { sec = 2.05, ceSec = 2.05, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "CameraLock", range = 125, keepGrounded = false },
+		HollowPurple200 = { sec = 5.3, ceSec = 5.3, minSec = 0.55, ceMinSec = 0.55, ignoreEarlyHp = true, aimMode = "CameraLock", range = 145, keepGrounded = true },
+		HollowPurpleNew = { sec = 2.95, ceSec = 2.95, minSec = 0.40, ceMinSec = 0.40, ignoreEarlyHp = true, aimMode = "CameraLock", range = 120, keepGrounded = false },
+		HollowPurple = { sec = 2.9, ceSec = 2.9, minSec = 0.40, ceMinSec = 0.40, ignoreEarlyHp = true, aimMode = "CameraLock", range = 120, keepGrounded = false },
+		MaximumRed = { sec = 2.1, ceSec = 2.1, minSec = 0.34, ceMinSec = 0.34, ignoreEarlyHp = true, aimMode = "CameraLock", range = 95, keepGrounded = false },
+		MaximumBlue = { sec = 1.65, ceSec = 1.65, minSec = 0.28, ceMinSec = 0.28, ignoreEarlyHp = true, aimMode = "Face3D", range = 68, keepGrounded = false },
+		UnlimitedVoidNew = { sec = 2.1, ceSec = 2.1, minSec = 0.35, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 42, keepGrounded = true },
+		DontMove = { sec = 0.9, ceSec = 3.3, minSec = 0.22, ceMinSec = 0.45, ignoreEarlyHp = false, ceIgnoreEarlyHp = true, aimMode = "FaceFlat", ceAimMode = "CameraLock", range = 105, keepGrounded = false },
+		Impale = { sec = 0.9, ceSec = 3.2, minSec = 0.24, ceMinSec = 0.42, ignoreEarlyHp = true, aimMode = "Face3D", range = 75, keepGrounded = false },
+		TruePotential = { sec = 1.2, ceSec = 2.1, minSec = 0.26, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 22, keepGrounded = false },
+		BloodManipulation = { sec = 1.75, ceSec = 1.75, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "CameraLock", range = 95, keepGrounded = false },
+		MultiPiercingBlood = { sec = 1.75, ceSec = 1.75, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "CameraLock", range = 95, keepGrounded = false },
+		SoulShrine = { sec = 1.35, ceSec = 1.35, minSec = 0.26, ceMinSec = 0.26, ignoreEarlyHp = true, aimMode = "CameraLock", range = 38, keepGrounded = false },
+		MeteorRain = { sec = 1.6, ceSec = 2.85, minSec = 0.28, ceMinSec = 0.42, ignoreEarlyHp = true, aimMode = "Face3D", range = 90, keepGrounded = true },
+		IncinerationBeam = { sec = 1.85, ceSec = 1.85, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "CameraLock", range = 85, keepGrounded = false },
+		FrostCalm = { sec = 1.85, ceSec = 1.85, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "CameraLock", range = 65, keepGrounded = false },
+		FrostCalmMax = { sec = 1.9, ceSec = 1.9, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "CameraLock", range = 70, keepGrounded = false },
+		Iceberg = { sec = 3.5, ceSec = 3.5, minSec = 0.40, ceMinSec = 0.40, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 65, keepGrounded = false },
+		IceSheet = { sec = 1.0, ceSec = 1.0, minSec = 0.24, ceMinSec = 0.24, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 40, keepGrounded = true },
+		Batto = { sec = 1.6, ceSec = 1.6, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 36, keepGrounded = false },
+		SwiftCuts = { sec = 1.4, ceSec = 1.4, minSec = 0.28, ceMinSec = 0.28, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 28, keepGrounded = false },
+		Superslash = { sec = 1.35, ceSec = 1.35, minSec = 0.26, ceMinSec = 0.26, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 32, keepGrounded = false },
+		KillingIntent = { sec = 1.7, ceSec = 1.7, minSec = 0.30, ceMinSec = 0.30, ignoreEarlyHp = true, aimMode = "Face3D", range = 70, keepGrounded = false },
+		HigurumaExecution = { sec = 1.9, ceSec = 1.9, minSec = 0.32, ceMinSec = 0.32, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 28, keepGrounded = false },
+		EsoWingSweep = { sec = 1.5, ceSec = 1.5, minSec = 0.28, ceMinSec = 0.28, ignoreEarlyHp = true, aimMode = "CameraLock", range = 65, keepGrounded = false },
+		LapseBlue = { sec = 1.35, ceSec = 1.35, minSec = 0.26, ceMinSec = 0.26, ignoreEarlyHp = true, aimMode = "CameraLock", range = 65, keepGrounded = false },
+		ReversalRed = { sec = 1.5, ceSec = 1.5, minSec = 0.28, ceMinSec = 0.28, ignoreEarlyHp = true, aimMode = "CameraLock", range = 75, keepGrounded = false },
+		Limitless = { sec = 2.2, ceSec = 2.2, minSec = 0.35, ceMinSec = 0.35, ignoreEarlyHp = true, aimMode = "FaceFlat", range = 40, keepGrounded = false },
+	}
+
+	sp.GROUND_ONLY_SKILLS = {
+		NewShrine = true,
+		UnlimitedVoidNew = true,
+		Dismantle = true,
+		MeteorRain = true,
+		JogoBeams = true,
+		Icefall = true,
+		IceSheet = true,
+		TojiDashHit = true,
+		IsohPull = true,
+		ShadowDig = true,
+		MahoragaTransform = true,
+	}
+
+	sp.GROUND_SHORT_RANGE_SKILLS = {
+		Dismantle = true,
+		IceSheet = true,
+		TojiDashHit = true,
+	}
+
+	sp.CHARGE_HOLD_SPECS = {
+		Batto = 0.96,
+		KillingIntent = 0.90,
+		MaximumBlue = 0.58,
+		DismantleNet = 0.55,
+		FrostCalm = 0.72,
+		FrostCalmMax = 0.78,
+		EsoWingSweep = 0.72,
+		IncinerationBeam = 0.55,
+		BloodManipulation = 0.48,
+		MultiPiercingBlood = 0.48,
+		HollowPurple = 0.55,
+		ImaginaryPurple = 0.42,
+		ReversalRed = 0.40,
+		Chant = 4.65,
+	}
+
+	sp.CAMERA_AIM_SKILLS = {
+		HollowPurple200 = true,
+		ImaginaryPurple = true,
+		HollowPurpleNew = true,
+		HollowPurple = true,
+		MaximumRed = true,
+		DontMove = true,
+		BloodManipulation = true,
+		MultiPiercingBlood = true,
+		SoulShrine = true,
+		LapseBlue = true,
+		ReversalRed = true,
+		IncinerationBeam = true,
+		FrostCalm = true,
+		FrostCalmMax = true,
+		EsoWingSweep = true,
+		DivineDogs = true,
+		GammaToad = true,
+		SnakeAttack = true,
+		DismantleNet = true,
+		Divinity = true,
+		Impale = true,
+	}
+
+	function sp.clearTempCamLock()
+		if not rt.tempCamLockActive then
+			return
+		end
+		rt.tempCamLockActive = false
+		local ccCtrl = getCombatController("Character/CharacterController")
+		local ch = ccCtrl and ccCtrl.CameraHandler
+		if type(ch) == "table" and ch.ActiveLockTarget ~= nil then
+			pcall(function()
+				ch.ActiveLockTarget = nil
+				local cam = Workspace.CurrentCamera
+				if cam and cam.CameraType == Enum.CameraType.Track then
+					cam.CameraType = Enum.CameraType.Custom
+				end
+			end)
+		end
+	end
+
 	local function clearSkillCommitInsurance()
 		rt.skillCommitUntil = 0
 		rt.skillCommitMinAt = 0
 		rt.skillCommitTarget = nil
 		rt.skillCommitStartHp = 0
 		rt.skillCommitSkill = ""
+		rt.skillCommitIgnoreEarlyHp = false
+		rt.skillCommitAimMode = "None"
+		rt.skillCommitRange = 24
+		rt.skillCommitKeepGrounded = false
+		sp.clearTempCamLock()
 	end
 
-	local function estimateSkillConnectWindow(data: any): number
-		local sec = 0.34
+	function sp.getCommitSpec(skillName: string, data: any, useCE: boolean, isPurple200: boolean?): { sec: number, minSec: number, ignoreEarlyHp: boolean, aimMode: string, range: number, keepGrounded: boolean }
+		local lookup = isPurple200 and "HollowPurple200" or skillName
+		local spec = sp.COMMIT_SPECS[lookup]
+		if spec then
+			return {
+				sec = useCE and (spec.ceSec or spec.sec) or spec.sec,
+				minSec = useCE and (spec.ceMinSec or spec.minSec) or spec.minSec,
+				ignoreEarlyHp = useCE and (if spec.ceIgnoreEarlyHp ~= nil then spec.ceIgnoreEarlyHp else spec.ignoreEarlyHp) or spec.ignoreEarlyHp,
+				aimMode = useCE and (spec.ceAimMode or spec.aimMode) or spec.aimMode,
+				range = spec.range or 45,
+				keepGrounded = spec.keepGrounded == true,
+			}
+		end
+		local sec = 0.42
 		if type(data) == "table" then
 			local explicit = tonumber(data.HitTime or data.AttackTime or data.StartUp or data.WindUp)
 			if explicit and explicit > 0 then
-				sec = explicit + 0.08
+				sec = explicit + 0.14
 			elseif type(data.Animations) == "table" then
-				for _, key in ipairs({ "StartUp", "Startup", "Start", "MeleeStart", "WindUp", "Cast", "Pull" }) do
+				for _, key in ipairs({ "Release", "StartUp", "Startup", "Start", "MeleeStart", "WindUp", "Cast", "Pull" }) do
 					local anim = data.Animations[key]
 					local len = type(anim) == "table" and tonumber(anim.Length) or nil
 					if len and len > 0 then
-						sec = len * 0.55 + 0.08
-						break
+						sec = math.max(sec, len * 0.72 + 0.12)
 					end
 				end
 			end
+			local maxHold = tonumber(data.MaxHoldTime or data.MaxChargeTime)
+			if maxHold and maxHold > 0 then
+				sec = math.max(sec, math.min(maxHold * 0.85, 1.35) + 0.35)
+			end
 			if data.KeepVelocity == true then
-				sec += 0.08
+				sec += 0.10
 			end
 		end
-		return math.clamp(sec, 0.22, 0.56)
+		return {
+			sec = math.clamp(sec, 0.28, 2.25),
+			minSec = 0.18,
+			ignoreEarlyHp = sp.CAMERA_AIM_SKILLS[lookup] == true,
+			aimMode = sp.CAMERA_AIM_SKILLS[lookup] and "Face3D" or "FaceFlat",
+			range = sp.CAMERA_AIM_SKILLS[lookup] and 65 or 26,
+			keepGrounded = sp.GROUND_ONLY_SKILLS[lookup] == true,
+		}
 	end
 
-	local function armSkillCommitInsurance(skillName: string, data: any, now: number)
+	local function estimateSkillConnectWindow(data: any, skillName: string?, useCE: boolean?): number
+		local spec = sp.getCommitSpec(skillName or "", data, useCE == true, false)
+		return spec.sec
+	end
+
+	local function armSkillCommitInsurance(skillName: string, data: any, now: number, useCE: boolean?, isPurple200: boolean?)
 		if not rt.activeTargetModel then
 			return
 		end
-		local win = estimateSkillConnectWindow(data)
-		rt.skillCommitUntil = now + win
-		rt.skillCommitMinAt = now + 0.14
+		local spec = sp.getCommitSpec(skillName, data, useCE == true, isPurple200)
+		rt.skillCommitUntil = now + spec.sec
+		rt.skillCommitMinAt = now + spec.minSec
 		rt.skillCommitTarget = rt.activeTargetModel
 		rt.skillCommitStartHp = rt.activeTargetHp or 0
-		rt.skillCommitSkill = skillName
+		rt.skillCommitSkill = (isPurple200 and "HollowPurple200") or (useCE and (skillName .. " (CE)") or skillName)
+		rt.skillCommitIgnoreEarlyHp = spec.ignoreEarlyHp
+		rt.skillCommitAimMode = spec.aimMode
+		rt.skillCommitRange = spec.range
+		rt.skillCommitKeepGrounded = spec.keepGrounded
+	end
+
+	function sp.readStores()
+		if GameBridge:IsUiBuildMode() then
+			return
+		end
+		local rsClient = ReplicatedStorage:FindFirstChild("Client")
+		local reactFolder = rsClient and rsClient:FindFirstChild("React")
+		local interfaces = reactFolder and reactFolder:FindFirstChild("Interfaces")
+		if not rt.hudStoreRef then
+			local hudIf = interfaces and interfaces:FindFirstChild("HUDInterface")
+			local stInst = hudIf and hudIf:FindFirstChild("Store")
+			if stInst then
+				rt.hudStoreRef = GameBridge:SafeRequireTimed(stInst, 0.2)
+			end
+		end
+		if not rt.hotbarStoreRef then
+			local hbIf = interfaces and interfaces:FindFirstChild("HotbarInterface")
+			local stInst = hbIf and hbIf:FindFirstChild("Store")
+			if stInst then
+				rt.hotbarStoreRef = GameBridge:SafeRequireTimed(stInst, 0.2)
+			end
+		end
+	end
+
+	function sp.getSpecialContext(ac: any, cc: any, hc: any, target: any, groundY: number, now: number): { [string]: any }
+		sp.readStores()
+		local char = LocalPlayer and LocalPlayer.Character
+		local meter = rt.blackFlashMeter or 0
+		local empowered = (char and char:GetAttribute("Energy") == true) or rt.energyEmpowered == true
+		local hudChantCount = 0
+		local mahoragaActive = false
+		if rt.hudStoreRef and type(rt.hudStoreRef.GetState) == "function" then
+			local okS, st = pcall(rt.hudStoreRef.GetState, rt.hudStoreRef)
+			if okS and type(st) == "table" then
+				if type(st.blackFlashRatio) == "number" then
+					meter = math.clamp(st.blackFlashRatio, 0, 1) * 100
+					rt.blackFlashMeter = meter
+				end
+				if st.energyEmpowered ~= nil or st.energyToggled ~= nil then
+					empowered = (st.energyEmpowered == true) or (st.energyToggled == true)
+					rt.energyEmpowered = empowered
+				end
+				if type(st.chantBarRatio) == "number" and st.chantBarRatio > 0 then
+					hudChantCount = math.floor(math.clamp(st.chantBarRatio, 0, 1) * 4 + 0.05)
+				end
+				if st.MahoragaVisible == true then
+					mahoragaActive = true
+				end
+			end
+		end
+		local bars = math.floor((meter + 0.005) / (100 / 6))
+		if rt.hotbarStoreRef and type(rt.hotbarStoreRef.GetState) == "function" then
+			local okH, hst = pcall(rt.hotbarStoreRef.GetState, rt.hotbarStoreRef)
+			if okH and type(hst) == "table" and type(hst.EnergyBars) == "number" then
+				bars = math.max(bars, hst.EnergyBars)
+			end
+		end
+		local agent = (ac and type(ac.CurrentAgent) == "string" and ac.CurrentAgent) or tostring(GameBridge:GetDataKey("Agent") or "")
+		local awActive = (ac and ac.AwakeningActive == true) or rt.awakeningActive == true
+		local ceSwapLocked = (LocalPlayer and LocalPlayer:GetAttribute("CESwapLock") ~= nil) == true
+		local chantCount = math.max((LocalPlayer and tonumber(LocalPlayer:GetAttribute("GojoNewChantCount"))) or 0, hudChantCount)
+		local maxBlueOrbActive = (LocalPlayer and LocalPlayer:GetAttribute("MaxBlueOrb") ~= nil) == true
+		local toadActive = (LocalPlayer and (LocalPlayer:GetAttribute("ToadActive") ~= nil or LocalPlayer:GetAttribute("GammaToad") ~= nil)) == true
+		local legDisabled = ((LocalPlayer and LocalPlayer:GetAttribute("IsLegDisabled") == true) or (char and char:GetAttribute("IsLegDisabled") == true)) == true
+
+		-- Detect active FX belonging to us (MaxBlueOrb, GammaToad, Incomplete Shrine)
+		local shrineFxActive = false
+		local fxFolder = Workspace:FindFirstChild("Effects")
+		if fxFolder then
+			for _, ch in ipairs(fxFolder:GetChildren()) do
+				local low = string.lower(ch.Name)
+				if not maxBlueOrbActive and string.find(low, "maxblueorb", 1, true) ~= nil then
+					maxBlueOrbActive = true
+				end
+				if not toadActive and (string.find(low, "gammatoad", 1, true) ~= nil or string.find(low, "toad", 1, true) ~= nil) then
+					toadActive = true
+				end
+				if agent == "Sukuna" and now < (rt.ownIncompleteShrineUntil or 0) and (string.find(low, "shrine", 1, true) ~= nil or string.find(low, "openshrine", 1, true) ~= nil or string.find(low, "borderflames", 1, true) ~= nil) then
+					shrineFxActive = true
+				end
+			end
+		end
+
+		local inDomain = false
+		local inClash = (rt.domainClashActive and now < (rt.domainClashEndAt or 0)) == true
+		if LocalPlayer and (LocalPlayer:GetAttribute("InDomain") ~= nil or LocalPlayer:GetAttribute("DomainOwner") ~= nil) then
+			inDomain = true
+		end
+		if char and (char:GetAttribute("InDomain") ~= nil or char:GetAttribute("DomainActive") ~= nil) then
+			inDomain = true
+		end
+
+		local shrineWindupDone = (now >= ((rt.ownIncompleteShrineStartAt or 0) + 4.85))
+		local shrineWindowActive = (now < (rt.ownIncompleteShrineUntil or 0)) and (shrineWindupDone or shrineFxActive) and (not isCastStateLocked())
+
+		local tHpPct = 100
+		local tAirDeltaY = 0
+		if target and target.root then
+			tHpPct = (target.hp / math.max(target.maxHp or 1, 1)) * 100
+			tAirDeltaY = target.root.Position.Y - groundY
+		end
+
+		local ctx: { [string]: any } = {
+			agent = agent,
+			awakeningActive = awActive,
+			meter = meter,
+			bars = bars,
+			energyAttr = (char and char:GetAttribute("Energy") == true) or false,
+			energyEmpowered = empowered,
+			ceSwapLocked = ceSwapLocked,
+			chantCount = chantCount,
+			chantReady = (ac and cc and not isAbilityOnCooldown(ac, cc, "Chant")) or false,
+			maxBlueOrbActive = maxBlueOrbActive,
+			toadActive = toadActive,
+			legDisabled = legDisabled,
+			shrineWindowActive = shrineWindowActive,
+			inDomain = inDomain,
+			inClash = inClash,
+			targetLowExec = (target and target.isBoss and tHpPct <= 38) or false,
+			targetAirDeltaY = tAirDeltaY,
+			reserveBars = 0,
+			hotbarFlags = {},
+		}
+
+		-- First pass: inspect current hotbar to compute dynamic bar reserves & combo availability
+		local hotbar = hc and hc.CurrentHotbar
+		if type(hotbar) == "table" then
+			local maxSlots = math.max(#hotbar, 6)
+			for slot = 1, maxSlots do
+				local entry = hotbar[slot]
+				if type(entry) == "table" and entry.Type == "Skill" and not entry.Locked and type(entry.Name) == "string" and entry.Name ~= "" then
+					local sName = entry.Name
+					local data: any = nil
+					if ac and type(ac.GetAbilityData) == "function" then
+						local okD, d = pcall(ac.GetAbilityData, ac, sName)
+						if okD and type(d) == "table" then
+							data = d
+						end
+					end
+					ctx.hotbarFlags[sName] = { slot = slot, entry = entry, data = data }
+					local ceVar = type(entry.CEVariantSettings) == "table" and entry.CEVariantSettings or {}
+					local eSet = type(entry.Settings) == "table" and entry.Settings or {}
+					local hs = (type(data) == "table" and type(data.HotbarSettings) == "table") and data.HotbarSettings or {}
+					local vRawBars = ceVar.VariantBars or eSet.VariantBars or (type(data) == "table" and data.VariantBars) or hs.VariantBars or hs.Bars
+					local vBars = (vRawBars ~= nil) and tonumber(vRawBars) or 0
+					local ceCdName = ceVar.CECDName or eSet.CECDName or hs.CECDName
+					local vHasCE = (type(ceCdName) == "string" and ceCdName ~= "") or (hs.Variant == true) or (eSet.Variant == true) or (vRawBars ~= nil)
+					local ceReady = vHasCE and not isHotbarEntryOnCooldown(entry, data, cc, true)
+
+					if sName == "NewShrine" and agent == "Sukuna" and ceReady and not inDomain and not inClash then
+						ctx.newShrineReady = true
+						ctx.reserveBars = math.max(ctx.reserveBars, 6)
+					elseif sName == "Divinity" and agent == "Sukuna" then
+						ctx.fugaReady = ceReady
+						if shrineWindowActive and ceReady then
+							ctx.reserveBars = math.max(ctx.reserveBars, 3)
+						end
+					elseif sName == "DismantleNet" and agent == "Sukuna" and ceReady then
+						ctx.wcsReady = true
+						ctx.reserveBars = math.max(ctx.reserveBars, 4)
+					elseif sName == "UnlimitedVoidNew" and agent == "Gojo" and eSet.Variant == true and ceReady and not inDomain and not inClash then
+						ctx.void02Ready = true
+						ctx.reserveBars = math.max(ctx.reserveBars, 3)
+					elseif sName == "MaximumRed" and agent == "Gojo" and ceReady then
+						ctx.maxRedCEReady = true
+						if maxBlueOrbActive then
+							ctx.reserveBars = math.max(ctx.reserveBars, 2)
+						end
+					elseif sName == "MaximumBlue" and agent == "Gojo" then
+						ctx.maxBlueReady = not isHotbarEntryOnCooldown(entry, data, cc, false)
+						if ceReady then
+							ctx.maxRedCEReady = true
+							if maxBlueOrbActive then
+								ctx.reserveBars = math.max(ctx.reserveBars, 2)
+							end
+						end
+					elseif sName == "ImaginaryPurple" and agent == "Gojo" and not isHotbarEntryOnCooldown(entry, data, cc, false) then
+						ctx.imagPurpleReady = true
+					elseif sName == "Impale" and ceReady then
+						ctx.reserveBars = math.max(ctx.reserveBars, 3)
+					elseif sName == "TruePotential" and ceReady then
+						ctx.reserveBars = math.max(ctx.reserveBars, 3)
+					elseif sName == "MeteorRain" and ceReady then
+						ctx.reserveBars = math.max(ctx.reserveBars, 4)
+					elseif sName == "DontMove" and ceReady then
+						ctx.reserveBars = math.max(ctx.reserveBars, 4)
+					elseif sName == "SwiftCuts" and ceReady then
+						ctx.reserveBars = math.max(ctx.reserveBars, 3)
+					elseif (sName == "BloodManipulation" or sName == "MultiPiercingBlood" or sName == "MaxNue") and ceReady then
+						ctx.reserveBars = math.max(ctx.reserveBars, 3)
+					elseif not isDomainSkillEntry(entry, data) and ceReady and vBars >= 3 then
+						ctx.reserveBars = math.max(ctx.reserveBars, vBars)
+					end
+				end
+			end
+		end
+		if ctx.agent == "Gojo" and ctx.maxBlueReady and ctx.maxRedCEReady then
+			ctx.reserveBars = math.max(ctx.reserveBars, 2)
+		end
+		return ctx
+	end
+
+	function sp.canUseDomainVariant(entry: any, data: any, ctx: { [string]: any }, cc: any): (boolean, number, string)
+		local sName = type(entry) == "table" and entry.Name or ""
+		local eSet = (type(entry) == "table" and type(entry.Settings) == "table") and entry.Settings or {}
+		if ctx.inDomain or ctx.inClash or ctx.ceSwapLocked then
+			return false, 0, ""
+		end
+		if sName == "NewShrine" and ctx.agent == "Sukuna" then
+			if (ctx.bars >= 6 or ctx.energyEmpowered) and not isHotbarEntryOnCooldown(entry, data, cc, true) then
+				return true, 985, "Incomplete Shrine (6 Bars)"
+			end
+			return false, 0, ""
+		elseif sName == "UnlimitedVoidNew" and ctx.agent == "Gojo" and eSet.Variant == true then
+			if (ctx.bars >= 3 or ctx.energyEmpowered) and not isHotbarEntryOnCooldown(entry, data, cc, true) then
+				return true, 915, "0.2s Domain (3 Bars)"
+			end
+			return false, 0, ""
+		end
+		return false, 0, ""
+	end
+
+	function sp.scoreSlotCandidate(slot: number, entry: any, data: any, ctx: { [string]: any }, cc: any, now: number): { [string]: any }?
+		local sName = entry.Name
+		if sName == "CursedEnergy" or sName == "Chant" then
+			return nil
+		end
+		if ctx.legDisabled and (sName == "LightspeedKick" or sName == "LimitBreaker") then
+			return nil
+		end
+
+		if isDomainSkillEntry(entry, data) then
+			local allowDom, domScore, domLabel = sp.canUseDomainVariant(entry, data, ctx, cc)
+			if not allowDom then
+				return nil
+			end
+			return {
+				slot = slot,
+				entry = entry,
+				data = data,
+				skillName = sName,
+				score = domScore,
+				wantEnergy = true,
+				groundRequired = true,
+				isPurple200 = false,
+				label = domLabel,
+			}
+		end
+
+		local ceVar = type(entry.CEVariantSettings) == "table" and entry.CEVariantSettings or {}
+		local eSet = type(entry.Settings) == "table" and entry.Settings or {}
+		local hs = (type(data) == "table" and type(data.HotbarSettings) == "table") and data.HotbarSettings or {}
+		local ceCdName = ceVar.CECDName or eSet.CECDName or hs.CECDName
+		local rawBars = ceVar.VariantBars or eSet.VariantBars or (type(data) == "table" and data.VariantBars) or hs.VariantBars or hs.Bars
+		local hasCE = (type(ceCdName) == "string" and ceCdName ~= "") or (hs.Variant == true) or (eSet.Variant == true) or (rawBars ~= nil)
+		local isTojiSwap = (ceCdName == "GunWeapon" or ceCdName == "SoulSplit" or ceCdName == "SoulSplitKatana" or ceCdName == "PlayfulCloud" or ceCdName == "Brokencloud" or ceCdName == "Inverted Spear" or ceCdName == "Fists")
+		local reqBars = (rawBars ~= nil) and tonumber(rawBars) or (isTojiSwap and 0 or 2)
+		local baseReady = not isHotbarEntryOnCooldown(entry, data, cc, false)
+		local ceReady = hasCE and (not ctx.ceSwapLocked) and not isHotbarEntryOnCooldown(entry, data, cc, true)
+		local groundReq = (sp.GROUND_ONLY_SKILLS[sName] == true)
+			or (type(data) == "table" and (data.NoAir == true or data.GroundedOnly == true))
+
+		if sp.GROUND_SHORT_RANGE_SKILLS[sName] and ctx.targetAirDeltaY > 22 then
+			return nil
+		end
+
+		-- === SUKUNA RULES ===
+		if ctx.agent == "Sukuna" then
+			if sName == "Divinity" then
+				if ctx.shrineWindowActive and ceReady and (ctx.bars >= 3 or ctx.energyEmpowered) then
+					return {
+						slot = slot, entry = entry, data = data, skillName = sName,
+						score = 1000, wantEnergy = true, groundRequired = false, isPurple200 = false,
+						label = "Fuga (In Shrine Combo!)",
+					}
+				end
+				-- NEVER cast empty Fuga outside Incomplete Shrine; use 0-bar Kamutoke instead
+				if baseReady then
+					return {
+						slot = slot, entry = entry, data = data, skillName = sName,
+						score = ctx.newShrineReady and 690 or 760, wantEnergy = false, groundRequired = false, isPurple200 = false,
+						label = "Kamutoke (Safe Lightning)",
+					}
+				end
+				return nil
+			elseif sName == "DismantleNet" then
+				if ceReady and (ctx.bars >= 4 or ctx.energyEmpowered) then
+					local almostShrine = ctx.newShrineReady and (ctx.meter >= 86)
+					return {
+						slot = slot, entry = entry, data = data, skillName = sName,
+						score = almostShrine and 610 or 940, wantEnergy = true, groundRequired = false, isPurple200 = false,
+						label = "World Cutting Slash (4 Bars)",
+					}
+				elseif baseReady and not (ceReady and ctx.meter >= 52) then
+					return {
+						slot = slot, entry = entry, data = data, skillName = sName,
+						score = 710, wantEnergy = false, groundRequired = false, isPurple200 = false,
+						label = "Dismantle Net",
+					}
+				end
+				return nil
+			end
+		end
+
+		-- === GOJO RULES ===
+		if ctx.agent == "Gojo" and ctx.awakeningActive then
+			if sName == "ImaginaryPurple" then
+				if not baseReady then
+					return nil
+				end
+				if ctx.chantCount >= 4 then
+					return {
+						slot = slot, entry = entry, data = data, skillName = sName,
+						score = 1000, wantEnergy = false, groundRequired = true, isPurple200 = true,
+						label = "200% Hollow Purple (4/4 Chants)",
+					}
+				elseif ctx.chantReady and not ctx.targetLowExec then
+					-- Hold Slot 3 while Chant charges to 4/4
+					return nil
+				else
+					return {
+						slot = slot, entry = entry, data = data, skillName = sName,
+						score = 815, wantEnergy = false, groundRequired = false, isPurple200 = false,
+						label = "Imaginary Purple",
+					}
+				end
+			elseif sName == "MaximumRed" then
+				if ctx.maxBlueOrbActive and ceReady and (ctx.bars >= 2 or ctx.energyEmpowered) then
+					return {
+						slot = slot, entry = entry, data = data, skillName = sName,
+						score = 970, wantEnergy = true, groundRequired = false, isPurple200 = false,
+						label = "Maximum Red -> Blue Orb!",
+					}
+				elseif ceReady and (ctx.bars >= 2 or ctx.energyEmpowered) and (not ctx.maxBlueReady) and (ctx.bars - 2 >= ctx.reserveBars or ctx.void02Ready == nil) then
+					return {
+						slot = slot, entry = entry, data = data, skillName = sName,
+						score = 835, wantEnergy = true, groundRequired = false, isPurple200 = false,
+						label = "Maximum Red (2 Bars)",
+					}
+				elseif baseReady and not ctx.maxBlueReady then
+					return {
+						slot = slot, entry = entry, data = data, skillName = sName,
+						score = 760, wantEnergy = false, groundRequired = false, isPurple200 = false,
+						label = "Reversal Red",
+					}
+				end
+				return nil
+			elseif sName == "MaximumBlue" then
+				-- Note: MaximumRed is the 2-bar CE Variant on Slot 1 MaximumBlue!
+				if ctx.maxBlueOrbActive and ceReady and (ctx.bars >= 2 or ctx.energyEmpowered) then
+					return {
+						slot = slot, entry = entry, data = data, skillName = sName,
+						score = 970, wantEnergy = true, groundRequired = false, isPurple200 = false,
+						label = "Maximum Red -> Blue Orb!",
+					}
+				elseif baseReady then
+					return {
+						slot = slot, entry = entry, data = data, skillName = sName,
+						score = (ceReady and (ctx.bars >= 2 or ctx.energyEmpowered)) and 945 or 840,
+						wantEnergy = false, groundRequired = false, isPurple200 = false,
+						label = "Maximum Blue (Orb)",
+					}
+				elseif ceReady and (now - (rt.lastMaxBlueCastAt or 0)) > 1.8 and (ctx.bars >= 2 or ctx.energyEmpowered) and (ctx.bars - 2 >= ctx.reserveBars) then
+					return {
+						slot = slot, entry = entry, data = data, skillName = sName,
+						score = 835, wantEnergy = true, groundRequired = false, isPurple200 = false,
+						label = "Maximum Red (2 Bars)",
+					}
+				end
+				return nil
+			end
+		end
+
+		-- === CHARACTER SPECIAL PRIORITY OVERRIDES ===
+		if sName == "Impale" and hasCE then
+			if ceReady and (ctx.bars >= reqBars or ctx.energyEmpowered) then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 950, wantEnergy = true, groundRequired = groundReq, isPurple200 = false,
+					label = "Mahoraga World Cutting Slash",
+				}
+			elseif baseReady and not (ceReady and ctx.meter >= 36) then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 710, wantEnergy = false, groundRequired = groundReq, isPurple200 = false,
+					label = "Impale",
+				}
+			end
+			return nil
+		elseif sName == "TruePotential" and hasCE then
+			if ceReady and (ctx.bars >= reqBars or ctx.energyEmpowered) then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 960, wantEnergy = true, groundRequired = groundReq, isPurple200 = false,
+					label = "True Potential (8 Black Flash)",
+				}
+			elseif baseReady and not (ceReady and ctx.meter >= 36) then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 700, wantEnergy = false, groundRequired = groundReq, isPurple200 = false,
+					label = "True Potential",
+				}
+			end
+			return nil
+		elseif sName == "DontMove" and hasCE then
+			if ceReady and (ctx.bars >= reqBars or ctx.energyEmpowered) then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 965, wantEnergy = true, groundRequired = groundReq, isPurple200 = false,
+					label = "Pure Love (4 Bars)",
+				}
+			elseif baseReady and not (ceReady and ctx.meter >= 44) then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 720, wantEnergy = false, groundRequired = groundReq, isPurple200 = false,
+					label = "Cursed Speech",
+				}
+			end
+			return nil
+		elseif sName == "MeteorRain" and hasCE then
+			if ceReady and (ctx.bars >= reqBars or ctx.energyEmpowered) then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 955, wantEnergy = true, groundRequired = true, isPurple200 = false,
+					label = "Maximum: Meteor (4 Bars)",
+				}
+			elseif baseReady and not (ceReady and ctx.meter >= 48) then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 710, wantEnergy = false, groundRequired = true, isPurple200 = false,
+					label = "Meteor Rain",
+				}
+			end
+			return nil
+		elseif sName == "SwiftCuts" and hasCE then
+			if ceReady and (ctx.bars >= reqBars or ctx.energyEmpowered) then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 920, wantEnergy = true, groundRequired = groundReq, isPurple200 = false,
+					label = "Swift Cuts (3 Bars)",
+				}
+			elseif baseReady and not (ceReady and ctx.meter >= 38) then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 725, wantEnergy = false, groundRequired = groundReq, isPurple200 = false,
+					label = "Swift Cuts",
+				}
+			end
+			return nil
+		elseif sName == "HigurumaExecution" and baseReady then
+			return {
+				slot = slot, entry = entry, data = data, skillName = sName,
+				score = ctx.targetLowExec and 995 or 935, wantEnergy = false, groundRequired = groundReq, isPurple200 = false,
+				label = "Executioner's Sword",
+			}
+		elseif sName == "SnakeAttack" and ctx.toadActive and baseReady then
+			return {
+				slot = slot, entry = entry, data = data, skillName = sName,
+				score = 930, wantEnergy = false, groundRequired = groundReq, isPurple200 = false,
+				label = "Gamma Toad Cannon",
+			}
+		elseif sName == "Superslash" and baseReady then
+			return {
+				slot = slot, entry = entry, data = data, skillName = sName,
+				score = 915, wantEnergy = false, groundRequired = groundReq, isPurple200 = false,
+				label = "Superslash (Chain)",
+			}
+		elseif sName == "NailVolley" and hasCE then
+			local sinceVolley = now - (rt.nailVolleyCastAt or 0)
+			if ceReady and sinceVolley >= 0.65 and sinceVolley <= 12.0 then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 945, wantEnergy = true, groundRequired = groundReq, isPurple200 = false,
+					label = "Detonate Nails (Combo!)",
+				}
+			elseif baseReady then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 875, wantEnergy = false, groundRequired = groundReq, isPurple200 = false,
+					label = "Nail Volley",
+				}
+			end
+			return nil
+		elseif sName == "MaxNue" and hasCE then
+			if ceReady and (ctx.bars >= reqBars or ctx.energyEmpowered) then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 940, wantEnergy = true, groundRequired = groundReq, isPurple200 = false,
+					label = "Summon Agito (3 Bars)",
+				}
+			elseif baseReady and not (ceReady and ctx.meter >= 38) then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 845, wantEnergy = false, groundRequired = groundReq, isPurple200 = false,
+					label = "Thunder Calamity",
+				}
+			end
+			return nil
+		elseif isTojiSwap then
+			if baseReady then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 735, wantEnergy = false, groundRequired = groundReq, isPurple200 = false,
+					label = tostring(entry.DisplayName or sName),
+				}
+			elseif ceReady then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 785, wantEnergy = true, groundRequired = groundReq, isPurple200 = false,
+					label = tostring(hs.VariantName or entry.DisplayName or sName) .. " (Swap)",
+				}
+			end
+			return nil
+		elseif (sName == "Hairpin" or sName == "Resonance" or sName == "Detonate") and baseReady and (now - (rt.nailVolleyCastAt or 0)) <= 6.5 then
+			return {
+				slot = slot, entry = entry, data = data, skillName = sName,
+				score = 940, wantEnergy = false, groundRequired = groundReq, isPurple200 = false,
+				label = sName .. " (Nail Combo)",
+			}
+		elseif (sName == "IncinerationBeam" or sName == "FrostCalm" or sName == "FrostCalmMax" or sName == "IceSheet") and baseReady then
+			return {
+				slot = slot, entry = entry, data = data, skillName = sName,
+				score = 865, wantEnergy = false, groundRequired = groundReq, isPurple200 = false,
+				label = tostring(entry.DisplayName or sName),
+			}
+		elseif sName == "KillingIntent" or sName == "Batto" or sName == "BloodManipulation" or sName == "MultiPiercingBlood" then
+			if ceReady and (ctx.bars >= reqBars or ctx.energyEmpowered) and (ctx.bars - reqBars >= ctx.reserveBars) then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 905, wantEnergy = true, groundRequired = groundReq, isPurple200 = false,
+					label = tostring(entry.DisplayName or sName) .. " (CE)",
+				}
+			elseif baseReady then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = 890, wantEnergy = false, groundRequired = groundReq, isPurple200 = false,
+					label = tostring(entry.DisplayName or sName),
+				}
+			end
+			return nil
+		end
+
+		-- === GENERIC CE VARIANT + STANDARD SKILLS ===
+		if ceReady and (ctx.bars >= reqBars or ctx.energyEmpowered) then
+			local reserveCheck = (reqBars >= 3) or ((ctx.bars - reqBars) >= ctx.reserveBars) or (ctx.reserveBars == 0)
+			if reserveCheck then
+				return {
+					slot = slot, entry = entry, data = data, skillName = sName,
+					score = (reqBars >= 3 and (860 + reqBars * 15) or 795),
+					wantEnergy = true,
+					groundRequired = groundReq,
+					isPurple200 = false,
+					label = tostring(hs.VariantName or ceVar.VariantName or entry.DisplayName or sName) .. " (CE)",
+				}
+			end
+		end
+
+		if baseReady then
+			local cursorBonus = (slot == rt.skillSlotCursor) and 6 or 0
+			local rangedBonus = sp.CAMERA_AIM_SKILLS[sName] and 30 or 0
+			return {
+				slot = slot, entry = entry, data = data, skillName = sName,
+				score = 720 + rangedBonus + cursorBonus - (groundReq and 5 or 0),
+				wantEnergy = false,
+				groundRequired = groundReq,
+				isPurple200 = false,
+				label = tostring(entry.DisplayName or sName),
+			}
+		end
+		return nil
+	end
+
+	function sp.selectBestHotbarAction(hc: any, ac: any, cc: any, ctx: { [string]: any }, now: number): { [string]: any }?
+		local hotbar = hc and hc.CurrentHotbar
+		if type(hotbar) ~= "table" then
+			return nil
+		end
+		local maxSlots = math.max(#hotbar, 6)
+		local best: { [string]: any }? = nil
+		for slot = 1, maxSlots do
+			local entry = hotbar[slot]
+			if type(entry) == "table" and (entry.Type == "Skill" or entry.Type == "Tool") and not entry.Locked and type(entry.Name) == "string" and entry.Name ~= "" then
+				if now >= (rt.slotFailUntil[slot] or 0) then
+					local data: any = nil
+					if entry.Type == "Skill" and ac and type(ac.GetAbilityData) == "function" then
+						local okD, d = pcall(ac.GetAbilityData, ac, entry.Name)
+						if okD and type(d) == "table" then
+							data = d
+						end
+					end
+					local cand: { [string]: any }? = nil
+					if entry.Type == "Skill" then
+						cand = sp.scoreSlotCandidate(slot, entry, data, ctx, cc, now)
+					elseif not isHotbarEntryOnCooldown(entry, nil, cc, false) then
+						cand = {
+							slot = slot,
+							entry = entry,
+							data = nil,
+							skillName = entry.Name,
+							score = 710,
+							wantEnergy = false,
+							groundRequired = false,
+							isPurple200 = false,
+							label = tostring(entry.DisplayName or entry.Name),
+						}
+					end
+					if cand and (not best or cand.score > best.score) then
+						best = cand
+					end
+				end
+			end
+		end
+		return best
+	end
+
+	function sp.syncEnergyState(ac: any, cc: any, wantEnergy: boolean, meter: number, now: number): (boolean, boolean)
+		local char = LocalPlayer and LocalPlayer.Character
+		local curEnergy = (char and char:GetAttribute("Energy") == true) or false
+		if curEnergy == wantEnergy then
+			return true, false
+		end
+		if LocalPlayer and LocalPlayer:GetAttribute("CESwapLock") ~= nil then
+			return false, false
+		end
+		if wantEnergy and meter < 10 then
+			return false, false
+		end
+		if not ac or type(ac.ActivateAbility) ~= "function" then
+			return false, false
+		end
+		if (now - (rt.lastEnergyToggleAt or 0)) < 0.35 then
+			return false, false
+		end
+		if cc and type(cc.Check) == "function" then
+			local okCd, onCd = pcall(cc.Check, cc, "CursedEnergy")
+			if okCd and onCd == true then
+				return false, false
+			end
+		end
+		local okTog, resTog = pcall(ac.ActivateAbility, ac, "CursedEnergy")
+		if okTog and resTog == true then
+			rt.lastEnergyToggleAt = now
+			return false, true
+		end
+		return false, false
+	end
+
+	function sp.getTargetAimPart(target: any): BasePart?
+		if type(target) ~= "table" then
+			return nil
+		end
+		local hb = target.hurtbox
+		if hb and typeof(hb) == "Instance" and hb:IsA("BasePart") and hb.Parent then
+			return hb
+		end
+		local model = target.model
+		if model and typeof(model) == "Instance" and model:IsA("Model") then
+			local nc = resolveNpcConstants()
+			local h = model:FindFirstChild(nc.HurtboxName or "NPCHurtbox")
+			if h and h:IsA("BasePart") then
+				target.hurtbox = h
+				return h
+			end
+		end
+		return target.root
+	end
+
+	function sp.evaluateTargetDamageability(target: any, now: number): (boolean, boolean, string)
+		if type(target) ~= "table" or not target.model or typeof(target.model) ~= "Instance" then
+			return false, false, ""
+		end
+		local model = target.model
+		local hum = target.hum or model:FindFirstChildOfClass("Humanoid")
+		local nc = resolveNpcConstants()
+
+		if rt.targetDownModel ~= model then
+			rt.targetDownModel = model
+			rt.targetWasRagdolled = false
+			rt.targetRagdollAt = 0
+			rt.targetGetUpIFrameUntil = 0
+		end
+
+		local rctRaw = model:GetAttribute("WeeklyGojoRCT")
+		local gojoRctActive = (rctRaw ~= nil and rctRaw ~= false)
+
+		if model:GetAttribute(nc.HideHealthAttribute or "NPCHideHealth") == true then
+			return true, true, "Target Hidden"
+		end
+		if model:GetAttribute("WeeklySukunaHidden") == true then
+			return true, true, "Boss Hidden"
+		end
+		if model:GetAttribute("WeeklySukunaOverlap") == true then
+			return true, true, "Boss Phase Overlap"
+		end
+		if model:GetAttribute(nc.AwakeningActivatingAttribute or "NPCAwakeningActivating") == true then
+			return true, true, "Boss Awakening"
+		end
+		if model:GetAttribute(nc.BossBarHeldAttribute or "NPCBossBarHeld") == true then
+			return true, true, "Boss Phase Lock"
+		end
+		if model:GetAttribute("WeeklyGojoEntering") == true then
+			return true, true, "Gojo Entering"
+		end
+		if model:GetAttribute("DaburaSecondPhase") == true or model:GetAttribute("EsoSecondPhase") == true then
+			return true, true, "Boss Phase Transition"
+		end
+		if model:GetAttribute("Grabbed") == true then
+			return true, true, "Target Grabbed"
+		end
+
+		local sr = tonumber(model:GetAttribute(nc.SpawnRiftAttribute or "NPCSpawnRift"))
+		if sr and sr > 0 then
+			local okT, srvNow = pcall(Workspace.GetServerTimeNow, Workspace)
+			if okT and type(srvNow) == "number" then
+				local dtSpawn = srvNow - sr
+				if dtSpawn >= -0.25 and dtSpawn <= 0.90 then
+					return true, true, "Spawn I-Frames"
+				end
+			end
+		end
+
+		for _, attrName in ipairs({ "GetUpIFrame", "IFrames", "TrueIFrame", "Godmode", "TeleportIFrame", "gFr", "fr", "tFr", "god.", "tpFr" }) do
+			if model:GetAttribute(attrName) == true then
+				return true, true, "Target I-Frames"
+			end
+		end
+
+		local isRagdoll = (model:GetAttribute("Ragdoll") == true)
+			or (model:GetAttribute(nc.PhysicsControlledAttribute or "NPCPhysicsControlled") == true)
+			or (model:GetAttribute("BoneRagdollRoot") ~= nil and model:GetAttribute("BoneRagdollRoot") ~= false)
+		if not isRagdoll and type(model.HasTag) == "function" then
+			local okTag, hasBR = pcall(model.HasTag, model, "BoneRagdoll")
+			if okTag and hasBR == true then
+				isRagdoll = true
+			end
+		end
+		if not isRagdoll and hum then
+			local okSt, hState = pcall(hum.GetState, hum)
+			if okSt and (
+				hState == Enum.HumanoidStateType.Ragdoll
+				or hState == Enum.HumanoidStateType.FallingDown
+				or hState == Enum.HumanoidStateType.GettingUp
+				or hum.PlatformStand == true
+			) then
+				isRagdoll = true
+			end
+		end
+
+		if isRagdoll then
+			rt.targetWasRagdolled = true
+			rt.targetRagdollAt = now
+			return true, true, "Target Downed/Ragdoll"
+		end
+		if rt.targetWasRagdolled then
+			rt.targetWasRagdolled = false
+			rt.targetGetUpIFrameUntil = math.max(rt.targetGetUpIFrameUntil or 0, now + 0.85)
+		end
+		if now < (rt.targetGetUpIFrameUntil or 0) then
+			return true, true, "Target GetUp/Evasive I-Frame"
+		end
+
+		local aimPart = sp.getTargetAimPart(target) or target.root
+		if aimPart and aimPart:IsA("BasePart") then
+			local okV, vel = pcall(function()
+				return aimPart.AssemblyLinearVelocity
+			end)
+			if okV and typeof(vel) == "Vector3" and vel.Magnitude > 28 then
+				return true, false, "Target Knockback/Dash"
+			end
+		end
+
+		if not gojoRctActive then
+			if model:GetAttribute(nc.StunnedAttribute or "NPCStunned") == true then
+				return true, false, "Target Stunned"
+			end
+			for _, stAttr in ipairs({ "Stun", "HardStun", "TrueStun", "AirStun", "st", "hSt", "tSt", "aStun" }) do
+				if model:GetAttribute(stAttr) == true then
+					return true, false, "Target Stunned"
+				end
+			end
+		end
+
+		return false, false, ""
+	end
+
+	function sp.aimForTarget(hrp: BasePart, target: any, aimMode: string, isPurple200: boolean?, skillName: string?)
+		local aimPart = sp.getTargetAimPart(target)
+		if not hrp or not aimPart then
+			return
+		end
+		local tPos = aimPart.Position
+		local aimPos = tPos + Vector3.new(0, aimPart.Size.Y * 0.14, 0)
+		if not hrp.Anchored then
+			local flatLook = Vector3.new(aimPos.X, hrp.Position.Y, aimPos.Z)
+			if (flatLook - hrp.Position).Magnitude > 0.1 then
+				hrp.CFrame = CFrame.lookAt(hrp.Position, flatLook)
+			end
+		end
+		local wantsCam = (aimMode == "CameraLock") or isPurple200 or (sp.CAMERA_AIM_SKILLS[skillName or ""] == true)
+		if wantsCam then
+			local cam = Workspace.CurrentCamera
+			if cam and cam.CameraType ~= Enum.CameraType.Scriptable then
+				pcall(function()
+					cam.CFrame = CFrame.lookAt(cam.CFrame.Position, aimPos)
+				end)
+			end
+			if (aimMode == "CameraLock" or isPurple200) and not isDeltaXMobile() then
+				local ccCtrl = getCombatController("Character/CharacterController")
+				local ch = ccCtrl and ccCtrl.CameraHandler
+				if type(ch) == "table" and target.model then
+					pcall(function()
+						ch.ActiveLockTarget = target.model
+					end)
+					rt.tempCamLockActive = true
+				end
+			end
+		end
+	end
+
+	function sp.snapGroundedForCast(hrp: BasePart, hum: Humanoid, target: any, groundY: number): boolean
+		if rt.lastHoverActive then
+			destroyHoverStabilizer()
+		end
+		local standY = groundY + ((hum.HipHeight > 0 and (hrp.Size.Y * 0.5 + hum.HipHeight)) or 3.0)
+		standY = math.clamp(standY, groundY + 2.2, groundY + 4.2)
+		if hum.FloorMaterial ~= Enum.Material.Air and math.abs(hrp.Position.Y - standY) <= 4.5 then
+			return true
+		end
+		local aimPart = sp.getTargetAimPart(target)
+		local destPos = Vector3.new(hrp.Position.X, standY, hrp.Position.Z)
+		if aimPart then
+			local tPos = aimPart.Position
+			local flat = Vector3.new(hrp.Position.X - tPos.X, 0, hrp.Position.Z - tPos.Z)
+			local dHoriz = flat.Magnitude
+			local dir = dHoriz > 0.2 and flat.Unit or Vector3.new(0, 0, 1)
+			local desiredHoriz = math.clamp(dHoriz, 6.0, 26.0)
+			destPos = Vector3.new(tPos.X + dir.X * desiredHoriz, standY, tPos.Z + dir.Z * desiredHoriz)
+		end
+		local lookTarget = aimPart and Vector3.new(aimPart.Position.X, destPos.Y, aimPart.Position.Z) or (destPos + Vector3.new(0, 0, -1))
+		teleportZeroVel(hrp, CFrame.lookAt(destPos, lookTarget), false)
+		return hum.FloorMaterial ~= Enum.Material.Air
+	end
+
+	function sp.isCastOrAnimActive(ac: any): boolean
+		local castingNow = (ac and type(ac.CastingAbility) == "table") and true or false
+		if castingNow or isCastStateLocked() then
+			return true
+		end
+		local _, hrp, hum = GameBridge:GetCharacterParts()
+		if hrp and hrp.Anchored then
+			return true
+		end
+		if hum then
+			local animator = hum:FindFirstChildOfClass("Animator")
+			if animator then
+				for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+					local nm = string.lower(track.Name or (track.Animation and track.Animation.Name) or "")
+					if track.IsPlaying and (
+						string.find(nm, "worldcut", 1, true) ~= nil
+						or string.find(nm, "handsign", 1, true) ~= nil
+						or string.find(nm, "furnace", 1, true) ~= nil
+						or string.find(nm, "shrine", 1, true) ~= nil
+						or string.find(nm, "purple", 1, true) ~= nil
+						or string.find(nm, "chant", 1, true) ~= nil
+						or string.find(nm, "purelove", 1, true) ~= nil
+						or string.find(nm, "meteor", 1, true) ~= nil
+					) then
+						return true
+					end
+				end
+			end
+		end
+		return false
+	end
+
+	function sp.shouldReleaseCharge(name: string, data: any, ctx: { [string]: any }, held: number): (boolean, string?)
+		if name == "Chant" or rt.chantingActive then
+			if ctx.chantCount >= 4 then
+				return true, "Chant 4/4 Ready (200% Purple!)"
+			end
+			if held >= 4.75 then
+				return true, nil
+			end
+			return false, nil
+		end
+		local targetHold = sp.CHARGE_HOLD_SPECS[name]
+		if not targetHold then
+			local maxHold = type(data) == "table" and tonumber(data.MaxHoldTime or data.MaxChargeTime) or nil
+			targetHold = (maxHold and maxHold > 0) and math.clamp(maxHold * 0.78, 0.30, 1.05) or 0.32
+		end
+		rt.chargeTargetHoldSec = targetHold
+		return (held >= targetHold), nil
 	end
 
 	local function isSkillCommitHoldActive(target: any, hrp: BasePart, now: number): boolean
@@ -6082,18 +7365,31 @@ local PVECombat = (function()
 			clearSkillCommitInsurance()
 			return false
 		end
-		if (hrp.Position - target.root.Position).Magnitude > 22 then
+		local m = target.model
+		if m and (
+			m:GetAttribute("NPCHideHealth") == true
+			or m:GetAttribute("WeeklySukunaHidden") == true
+			or m:GetAttribute("WeeklyGojoEntering") == true
+			or m:GetAttribute("NPCAwakeningActivating") == true
+			or m:GetAttribute("NPCBossBarHeld") == true
+			or m:GetAttribute("WeeklySukunaOverlap") == true
+		) then
+			clearSkillCommitInsurance()
+			return false
+		end
+		local aimPart = sp.getTargetAimPart(target) or target.root
+		local maxRange = math.max(rt.skillCommitRange or 24, 24)
+		if (hrp.Position - aimPart.Position).Magnitude > maxRange and not rt.skillCommitIgnoreEarlyHp then
 			clearSkillCommitInsurance()
 			return false
 		end
 		if now >= (rt.skillCommitMinAt or 0) then
-			if target.hp < ((rt.skillCommitStartHp or 0) - 0.5) then
+			if not rt.skillCommitIgnoreEarlyHp and target.hp < ((rt.skillCommitStartHp or 0) - 0.5) then
 				clearSkillCommitInsurance()
 				return false
 			end
 			local ac = getCombatController("Ability/AbilityController")
-			local castingNow = (ac and type(ac.CastingAbility) == "table") and true or false
-			if not castingNow and not isCastStateLocked() then
+			if not sp.isCastOrAnimActive(ac) then
 				clearSkillCommitInsurance()
 				return false
 			end
@@ -6112,7 +7408,8 @@ local PVECombat = (function()
 		if type(hotbar) ~= "table" then
 			return (readyGear == nil), 0, 0, readyGear
 		end
-		local forbidDom = shouldForbidDomainInRotation()
+		local groundY = rt.lastGroundY or 0
+		local ctx = sp.getSpecialContext(ac, cc, hc, rt.activeTargetModel and { root = rt.activeTargetModel.PrimaryPart, hp = rt.activeTargetHp, maxHp = 100 } or nil, groundY, now)
 		local maxSlots = math.max(#hotbar, 6)
 		local total, ready = 0, 0
 		for slot = 1, maxSlots do
@@ -6125,13 +7422,29 @@ local PVECombat = (function()
 						data = d
 					end
 				end
-				if not (forbidDom and isDomainSkillEntry(entry, data)) then
+				if isDomainSkillEntry(entry, data) then
+					local allowDom = sp.canUseDomainVariant(entry, data, ctx, cc)
+					if allowDom then
+						total += 1
+						if now >= (rt.slotFailUntil[slot] or 0) then
+							ready += 1
+						end
+					end
+				elseif entry.Type == "Skill" then
 					total += 1
-					if now >= (rt.slotFailUntil[slot] or 0) and not isHotbarEntryOnCooldown(entry, data, cc) then
+					if now >= (rt.slotFailUntil[slot] or 0) and sp.scoreSlotCandidate(slot, entry, data, ctx, cc, now) ~= nil then
+						ready += 1
+					end
+				else
+					total += 1
+					if now >= (rt.slotFailUntil[slot] or 0) and not isHotbarEntryOnCooldown(entry, data, cc, false) then
 						ready += 1
 					end
 				end
 			end
+		end
+		if rt.chantingActive or (ctx.agent == "Gojo" and ctx.awakeningActive and ctx.imagPurpleReady and ctx.chantCount < 4 and ctx.chantReady) then
+			ready += 1
 		end
 		return (ready == 0 and readyGear == nil), ready, total, readyGear
 	end
@@ -6174,12 +7487,29 @@ local PVECombat = (function()
 			return
 		end
 		local now = os.clock()
-		if (now - rt.lastAwakenTryAt) < 0.65 then
-			return
-		end
 		local ac = getCombatController("Agent/AgentController")
 		local pct = (ac and tonumber(ac.AwakeningProgress)) or rt.awakeningPct or 0
 		local active = (ac and ac.AwakeningActive == true) or rt.awakeningActive
+		local curAgent = (ac and type(ac.CurrentAgent) == "string" and ac.CurrentAgent) or tostring(GameBridge:GetDataKey("Agent") or "")
+
+		-- Megumi ChimeraGardenRecast & Higuruma Retrial override during active combat
+		if cfg.AutoFarm and ac and type(ac.AwakenOverride) == "function" and not isCastStateLocked() then
+			if curAgent == "Megumi" and active and (now - (rt.lastAwakenOverrideAt or 0)) >= 5.2 then
+				rt.lastAwakenOverrideAt = now
+				task.spawn(function()
+					pcall(ac.AwakenOverride, ac)
+				end)
+			elseif curAgent == "Higuruma" and (LocalPlayer and LocalPlayer:GetAttribute("RetrialReady") ~= nil) and (now - (rt.lastRetrialTryAt or 0)) >= 2.2 then
+				rt.lastRetrialTryAt = now
+				task.spawn(function()
+					pcall(ac.AwakenOverride, ac)
+				end)
+			end
+		end
+
+		if (now - rt.lastAwakenTryAt) < 0.65 then
+			return
+		end
 		if pct < 100 or active then
 			return
 		end
@@ -6199,7 +7529,7 @@ local PVECombat = (function()
 		end
 	end
 
-	local function activateHotbarEntry(slot: number, entry: any, hc: any, ac: any): boolean
+	local function activateHotbarEntry(slot: number, entry: any, hc: any, ac: any, chargeNameOverride: string?): boolean
 		if entry.Type == "Skill" then
 			if ac and type(ac.ActivateAbility) == "function" then
 				local okA, resA = pcall(ac.ActivateAbility, ac, entry.Name)
@@ -6207,6 +7537,7 @@ local PVECombat = (function()
 					if type(ac.CastingAbility) == "table" then
 						rt.chargeObj = ac.CastingAbility
 						rt.chargeStartedAt = os.clock()
+						rt.chargeAbilityName = chargeNameOverride or entry.Name
 					end
 					return true
 				end
@@ -6239,7 +7570,7 @@ local PVECombat = (function()
 		return false
 	end
 
-	local function handleSkillsAndGear(readyGearHint: string?): boolean
+	local function handleSkillsAndGear(readyGearHint: string?, target: any?, groundY: number?, holdSkills: boolean?, holdReason: string?): boolean
 		if not cfg.AutoFarm or not isInLiveRunOrCombat() then
 			return false
 		end
@@ -6247,7 +7578,10 @@ local PVECombat = (function()
 		local hc = getCombatController("Hotbar/HotbarController")
 		local ac = getCombatController("Ability/AbilityController")
 		local cc = getCombatController("Cooldown/CooldownController")
+		local char, hrp, hum = GameBridge:GetCharacterParts()
+		local ctx = sp.getSpecialContext(ac, cc, hc, target, groundY or (hrp and hrp.Position.Y or 0), now)
 
+		-- Handle active held / charged abilities (Chant to 4/4, Batto, KillingIntent, MaximumBlue, etc.)
 		if ac and ac.CastingAbility and type(ac.CastingAbility) == "table" then
 			if rt.m1Active then
 				setM1State(false)
@@ -6256,22 +7590,47 @@ local PVECombat = (function()
 				rt.chargeObj = ac.CastingAbility
 				rt.chargeStartedAt = now
 			end
-			local held = now - rt.chargeStartedAt
-			if held >= 0.30 then
+			local castName = (rt.chargeAbilityName ~= "" and rt.chargeAbilityName)
+				or (type(ac.CastingAbility.Name) == "string" and ac.CastingAbility.Name)
+				or ""
+			if target and hrp then
+				sp.aimForTarget(hrp, target, "CameraLock", false, castName)
+			end
+			local castData: any = nil
+			if castName ~= "" and type(ac.GetAbilityData) == "function" then
+				local okD, d = pcall(ac.GetAbilityData, ac, castName)
+				if okD and type(d) == "table" then
+					castData = d
+				end
+			end
+			local held = now - (rt.chargeStartedAt or now)
+			local shouldRel, relNote = sp.shouldReleaseCharge(castName, castData, ctx, held)
+			if shouldRel then
 				pcall(function()
 					ac:ReleaseAbility(nil, true)
 				end)
-				if held >= 0.90 then
+				if rt.chantingActive or castName == "Chant" then
+					rt.chantingActive = false
+					rt.lastChantReleaseAt = now
+				end
+				if relNote then
+					rt.lastAction = relNote
+				end
+				local hardCap = (castName == "Chant") and 5.2 or 1.45
+				if held >= hardCap then
 					pcall(function()
 						ac.CastingAbility = false
 					end)
 					rt.chargeObj = nil
+					rt.chargeAbilityName = ""
 				end
 				rt.lastSkillAt = now
 			end
 			return true
-		elseif rt.chargeObj ~= nil then
+		elseif rt.chargeObj ~= nil or rt.chantingActive then
 			rt.chargeObj = nil
+			rt.chantingActive = false
+			rt.chargeAbilityName = ""
 		end
 
 		if (now - rt.lastSkillTryAt) < SKILL_CAST_THROTTLE then
@@ -6279,46 +7638,211 @@ local PVECombat = (function()
 		end
 
 		local castLocked = isCastStateLocked()
+
+		-- If waiting on async CursedEnergy toggle replication from previous frame, complete or timeout cleanly
+		if rt.pendingVariantSkill ~= "" and now < (rt.pendingVariantUntil or 0) then
+			if ctx.energyAttr == rt.pendingVariantEnergy then
+				local pSlot = rt.pendingVariantSlot
+				local pSkill = rt.pendingVariantSkill
+				local pWantCE = (rt.pendingVariantEnergy == true)
+				local hotbar = hc and hc.CurrentHotbar
+				local entry = (type(hotbar) == "table" and pSlot > 0) and hotbar[pSlot] or nil
+				rt.pendingVariantSlot = 0
+				rt.pendingVariantSkill = ""
+				rt.pendingVariantEnergy = nil
+				rt.pendingVariantUntil = 0
+				if not holdSkills and type(entry) == "table" and entry.Name == pSkill and not castLocked then
+					local data: any = nil
+					if entry.Type == "Skill" and ac and type(ac.GetAbilityData) == "function" then
+						local okD, d = pcall(ac.GetAbilityData, ac, entry.Name)
+						if okD and type(d) == "table" then
+							data = d
+						end
+					end
+					local pIs200 = (ctx.agent == "Gojo" and pSkill == "ImaginaryPurple" and ctx.chantCount >= 4)
+					local pCommitName = (pSkill == "MaximumBlue" and pWantCE) and "MaximumRed" or pSkill
+					if target and hrp then
+						local pSpec = sp.getCommitSpec(pCommitName, data, pWantCE, pIs200)
+						if pSpec.keepGrounded and hum then
+							sp.snapGroundedForCast(hrp, hum, target, groundY or hrp.Position.Y)
+						end
+						sp.aimForTarget(hrp, target, pSpec.aimMode, pIs200, pCommitName)
+					end
+					if activateHotbarEntry(pSlot, entry, hc, ac, pSkill) then
+						rt.slotFailUntil[pSlot] = nil
+						rt.skillSlotCursor = (pSlot % math.max(#hotbar, 6)) + 1
+						rt.lastSkillTryAt = now
+						rt.lastSkillAt = now
+						rt.inAirWeave = false
+						if pSkill == "NewShrine" and pWantCE then
+							rt.ownIncompleteShrineStartAt = now
+							rt.ownIncompleteShrineUntil = now + 22.5
+							rt.ownIncompleteShrineOrigin = hrp and hrp.Position or nil
+						elseif pSkill == "NailVolley" then
+							rt.nailVolleyCastAt = (pWantCE and 0 or now)
+						elseif pSkill == "MaximumBlue" then
+							rt.lastMaxBlueCastAt = now
+						end
+						armSkillCommitInsurance(pCommitName, data, now, pWantCE, pIs200)
+						rt.lastAction = string.format("Cast [%d] %s", pSlot, tostring(entry.DisplayName or pCommitName))
+						return true
+					end
+				end
+			else
+				return true
+			end
+		elseif rt.pendingVariantSkill ~= "" then
+			rt.pendingVariantSlot = 0
+			rt.pendingVariantSkill = ""
+			rt.pendingVariantEnergy = nil
+			rt.pendingVariantUntil = 0
+		end
+
+		if holdSkills then
+			rt.pendingVariantSlot = 0
+			rt.pendingVariantSkill = ""
+			rt.pendingVariantEnergy = nil
+			rt.pendingVariantUntil = 0
+			if ctx.energyAttr and not castLocked and (now - rt.lastSkillAt) > 0.65 and not sp.isCastOrAnimActive(ac) then
+				sp.syncEnergyState(ac, cc, false, ctx.meter, now)
+			end
+			if holdReason and holdReason ~= "" then
+				rt.lastAction = "Hold Skills: " .. holdReason
+			end
+			return false
+		end
+
+		-- Gojo Awakening Chant Priority: stack 4/4 Chants BEFORE firing Slot 3 (200% Hollow Purple)
+		if ctx.agent == "Gojo" and ctx.awakeningActive and ctx.imagPurpleReady and ctx.chantCount < 4 and ctx.chantReady
+			and not castLocked and (now - (rt.lastChantReleaseAt or 0)) >= 0.35 and ac and type(ac.ActivateAbility) == "function"
+		then
+			if rt.m1Active then
+				setM1State(false)
+			end
+			if ctx.energyAttr then
+				sp.syncEnergyState(ac, cc, false, ctx.meter, now)
+			end
+			local okC, resC = pcall(ac.ActivateAbility, ac, "Chant")
+			if okC and resC == true then
+				rt.chantingActive = true
+				rt.chantStartedAt = now
+				rt.chargeAbilityName = "Chant"
+				rt.chargeStartedAt = now
+				rt.chargeObj = ac.CastingAbility or { Name = "Chant" }
+				rt.lastSkillTryAt = now
+				rt.lastSkillAt = now
+				rt.lastAction = string.format("Chanting (%d/4 -> 200%% Purple)", ctx.chantCount)
+				return true
+			end
+		end
+
 		if hc and type(hc.CurrentHotbar) == "table" then
-			local forbidDom = shouldForbidDomainInRotation()
 			local hotbar = hc.CurrentHotbar
 			local maxSlots = math.max(#hotbar, 6)
-			local startCursor = math.clamp(rt.skillSlotCursor or 1, 1, maxSlots)
+			local cand = sp.selectBestHotbarAction(hc, ac, cc, ctx, now)
+			if cand then
+				if rt.m1Active then
+					setM1State(false)
+				end
+				if castLocked then
+					return true
+				end
+				-- Sync CursedEnergy ON/OFF strictly BEFORE activating variant/base ability
+				local synced, justToggled = sp.syncEnergyState(ac, cc, cand.wantEnergy == true, ctx.meter, now)
+				if not synced then
+					if justToggled then
+						rt.pendingVariantSlot = cand.slot
+						rt.pendingVariantSkill = cand.skillName
+						rt.pendingVariantEnergy = (cand.wantEnergy == true)
+						rt.pendingVariantUntil = now + 0.48
+						rt.lastSkillTryAt = now
+						return true
+					end
+					-- Forbid mis-casting Divinity/Domain when Energy failed to match
+					if cand.skillName == "Divinity" and cand.wantEnergy then
+						cand = nil
+					elseif isDomainSkillEntry(cand.entry, cand.data) then
+						cand = nil
+					elseif cand and cand.wantEnergy then
+						cand.wantEnergy = false
+					end
+				end
 
-			for offset = 0, maxSlots - 1 do
-				local slot = ((startCursor - 1 + offset) % maxSlots) + 1
-				local entry = hotbar[slot]
-				if type(entry) == "table" and (entry.Type == "Skill" or entry.Type == "Tool") and not entry.Locked and type(entry.Name) == "string" and entry.Name ~= "" then
-					if now >= (rt.slotFailUntil[slot] or 0) then
-						local data: any = nil
-						if entry.Type == "Skill" and ac and type(ac.GetAbilityData) == "function" then
-							local okD, d = pcall(ac.GetAbilityData, ac, entry.Name)
-							if okD and type(d) == "table" then
-								data = d
+				if cand then
+					if target and hrp then
+						if cand.groundRequired and hum then
+							local isGroundedNow = sp.snapGroundedForCast(hrp, hum, target, groundY or hrp.Position.Y)
+							if not isGroundedNow then
+								rt.lastSkillTryAt = now
+								return true
 							end
 						end
-						-- Exclude Domain skills during boss combat / Gojo to avoid accidental Domain Clash
-						if not (forbidDom and isDomainSkillEntry(entry, data)) then
-							if not isHotbarEntryOnCooldown(entry, data, cc) then
-								if rt.m1Active then
-									setM1State(false)
-								end
-								if castLocked then
-									return true
-								end
-								if activateHotbarEntry(slot, entry, hc, ac) then
-									rt.slotFailUntil[slot] = nil
-									rt.skillSlotCursor = (slot % maxSlots) + 1
-									rt.lastSkillTryAt = now
-									rt.lastSkillAt = now
-									rt.inAirWeave = false
-									armSkillCommitInsurance(entry.Name, data, now)
-									rt.lastAction = string.format("Cast [%d] %s", slot, tostring(entry.DisplayName or entry.Name))
-									return true
-								else
-									rt.slotFailUntil[slot] = now + SLOT_FAIL_BACKOFF_SEC
-								end
+						local spec = sp.getCommitSpec(cand.skillName, cand.data, cand.wantEnergy == true, cand.isPurple200 == true)
+						sp.aimForTarget(hrp, target, spec.aimMode, cand.isPurple200 == true, cand.skillName)
+					end
+					if activateHotbarEntry(cand.slot, cand.entry, hc, ac, cand.skillName) then
+						rt.slotFailUntil[cand.slot] = nil
+						rt.skillSlotCursor = (cand.slot % maxSlots) + 1
+						rt.lastSkillTryAt = now
+						rt.lastSkillAt = now
+						rt.inAirWeave = false
+						if cand.skillName == "NewShrine" and cand.wantEnergy then
+							rt.ownIncompleteShrineStartAt = now
+							rt.ownIncompleteShrineUntil = now + 22.5
+							rt.ownIncompleteShrineOrigin = hrp and hrp.Position or nil
+						elseif cand.skillName == "NailVolley" then
+							rt.nailVolleyCastAt = (cand.wantEnergy and 0 or now)
+						elseif cand.skillName == "MaximumBlue" then
+							rt.lastMaxBlueCastAt = now
+						end
+						local commitName = (cand.skillName == "MaximumBlue" and cand.wantEnergy) and "MaximumRed" or cand.skillName
+						armSkillCommitInsurance(commitName, cand.data, now, cand.wantEnergy == true, cand.isPurple200 == true)
+						rt.lastAction = string.format("Cast [%d] %s", cand.slot, cand.label or tostring(cand.entry.DisplayName or cand.skillName))
+						return true
+					else
+						rt.slotFailUntil[cand.slot] = now + SLOT_FAIL_BACKOFF_SEC
+					end
+				end
+			end
+		end
+
+		-- Awakened Special Skills outside standard 1..4 hotbar slots (SukunaFurnace, Higuruma Execution, TojiDashHit)
+		if cfg.AutoFarm and ac and type(ac.ActivateAbility) == "function" and not castLocked and ctx.awakeningActive then
+			local specialOrder: { string }? = nil
+			if ctx.agent == "Sukuna" then
+				specialOrder = { "SukunaFurnace" }
+			elseif ctx.agent == "Higuruma" then
+				specialOrder = { "HigurumaExecution", "CapitalPunishment", "VaultSlash", "SwiftSentence" }
+			elseif ctx.agent == "Toji" then
+				specialOrder = { "TojiDashHit" }
+			end
+			if specialOrder then
+				local distToT = (target and target.root and hrp) and (target.root.Position - hrp.Position).Magnitude or 999
+				for _, spName in ipairs(specialOrder) do
+					local okSp = (now >= (rt.slotFailUntil[spName] or 0))
+						and not isAbilityOnCooldown(ac, cc, spName, false)
+						and (spName ~= "SukunaFurnace" or distToT <= 38)
+						and (spName ~= "TojiDashHit" or distToT <= 28)
+					if okSp then
+						if rt.m1Active then
+							setM1State(false)
+						end
+						if target and hrp then
+							if sp.GROUND_ONLY_SKILLS[spName] and hum then
+								sp.snapGroundedForCast(hrp, hum, target, groundY or hrp.Position.Y)
 							end
+							sp.aimForTarget(hrp, target, "Face3D", false, spName)
+						end
+						local okS, resS = pcall(ac.ActivateAbility, ac, spName)
+						if okS and resS == true then
+							rt.slotFailUntil[spName] = nil
+							rt.lastSkillTryAt = now
+							rt.lastSkillAt = now
+							armSkillCommitInsurance(spName, nil, now, false, false)
+							rt.lastAction = "Awaken Special: " .. spName
+							return true
+						else
+							rt.slotFailUntil[spName] = now + 1.25
 						end
 					end
 				end
@@ -6333,29 +7857,46 @@ local PVECombat = (function()
 			if castLocked then
 				return true
 			end
+			if target and hrp then
+				sp.aimForTarget(hrp, target, "FaceFlat", false, gearAb)
+			end
 			local okG, resG = pcall(ac.ActivateAbility, ac, gearAb)
 			if okG and resG == true then
 				rt.gearBackoffUntil = 0
 				rt.lastSkillTryAt = now
 				rt.lastSkillAt = now
-				armSkillCommitInsurance(gearAb, nil, now)
+				armSkillCommitInsurance(gearAb, nil, now, false, false)
 				rt.lastAction = "Used Gear: " .. gearAb
 				return true
 			else
 				rt.gearBackoffUntil = now + 0.75
 			end
 		end
+
+		-- Preserve CE meter by turning Energy OFF when idle between skill casts (avoids -1.5/s drain & 0.6x gain penalty)
+		if ctx.energyAttr and not castLocked and (now - rt.lastSkillAt) > 0.65 and not sp.isCastOrAnimActive(ac) then
+			sp.syncEnergyState(ac, cc, false, ctx.meter, now)
+		end
+
 		rt.lastSkillTryAt = now
 		return false
 	end
 
-	local function runCombatAttackCycle(hrp: BasePart, hum: Humanoid, distToTarget: number, now: number, maxM1Dist: number?)
+	local function runCombatAttackCycle(hrp: BasePart, hum: Humanoid, distToTarget: number, now: number, maxM1Dist: number?, target: any?, groundY: number?)
 		local allCd, readyCnt, totalCnt, readyGear = evaluateCooldownState()
 		rt.allSkillsOnCD = allCd
 		rt.readySkillsCount = readyCnt
 		rt.totalSkillsCount = totalCnt
 
-		local usedOrBusy = handleSkillsAndGear(readyGear)
+		local holdSkills, holdAllAttacks, holdReason = false, false, ""
+		if target then
+			holdSkills, holdAllAttacks, holdReason = sp.evaluateTargetDamageability(target, now)
+		end
+		rt.targetHoldSkills = holdSkills
+		rt.targetHoldAllAttacks = holdAllAttacks
+		rt.targetHoldReason = holdReason
+
+		local usedOrBusy = handleSkillsAndGear(readyGear, target, groundY, holdSkills, holdReason)
 		if usedOrBusy then
 			allCd, readyCnt, totalCnt, readyGear = evaluateCooldownState()
 			rt.allSkillsOnCD = allCd
@@ -6363,11 +7904,18 @@ local PVECombat = (function()
 			rt.totalSkillsCount = totalCnt
 		end
 
+		if holdAllAttacks then
+			if rt.m1Active then
+				setM1State(false)
+			end
+			return
+		end
+
 		local ac = getCombatController("Ability/AbilityController")
 		local castingNow = (ac and type(ac.CastingAbility) == "table") and true or false
 		local castLocked = isCastStateLocked()
 		local postSkillLock = (now - rt.lastSkillAt) < SKILL_TO_M1_GAP
-		local skillsHavePriority = (not allCd) or (readyCnt > 0) or (readyGear ~= nil) or castingNow or castLocked or postSkillLock
+		local skillsHavePriority = (not allCd) or (readyCnt > 0) or (readyGear ~= nil) or castingNow or castLocked or postSkillLock or rt.chantingActive or (rt.pendingVariantSkill ~= "")
 
 		if skillsHavePriority then
 			if rt.m1Active then
@@ -6420,31 +7968,9 @@ local PVECombat = (function()
 		return false
 	end
 
-	local function isAbilityOnCooldown(ac: any, cc: any, abilityName: string): boolean
-		if not cc or type(cc.Check) ~= "function" then
-			return false
-		end
-		local cdName = abilityName
-		local charges = 1
-		if ac and type(ac.GetAbilityData) == "function" then
-			local okD, data = pcall(ac.GetAbilityData, ac, abilityName)
-			if okD and type(data) == "table" then
-				local hs = type(data.HotbarSettings) == "table" and data.HotbarSettings or {}
-				local ceName = hs.CECDName
-				local char = LocalPlayer and LocalPlayer.Character
-				local useCE = ceName and char and char:GetAttribute("Energy") and true or false
-				charges = useCE and (tonumber(hs.CECharges) or 1) or 1
-				cdName = (useCE and ceName) or data.CooldownName or abilityName
-			end
-		end
-		local okCd, cdRes = pcall(function()
-			return (charges > 1 and type(cc.CheckCharges) == "function") and cc:CheckCharges(cdName, charges) or cc:Check(cdName)
-		end)
-		return okCd and (cdRes == true)
-	end
-
 	local function positionAndAttackTarget(hrp: BasePart, hum: Humanoid, target: any, groundY: number, now: number, maxM1Dist: number?): boolean
 		local holdSkillCommit = isSkillCommitHoldActive(target, hrp, now)
+		local aimPart = sp.getTargetAimPart(target) or target.root
 		local tPos = target.root.Position
 		if not holdSkillCommit then
 			local flatLook = Vector3.new(target.root.CFrame.LookVector.X, 0, target.root.CFrame.LookVector.Z)
@@ -6465,8 +7991,11 @@ local PVECombat = (function()
 				behindDir = Vector3.new(behindDir.X * c - behindDir.Z * s, 0, behindDir.X * s + behindDir.Z * c).Unit
 			end
 			local approachDist = target.isBoss
-				and math.clamp(math.max(target.root.Size.X, target.root.Size.Z) * 0.55 + 3.4, FARM_DISTANCE, 5.6)
+				and math.clamp(math.max(aimPart.Size.X, aimPart.Size.Z) * 0.55 + 3.4, FARM_DISTANCE, 6.4)
 				or FARM_DISTANCE
+			if rt.targetHoldAllAttacks then
+				approachDist = math.max(approachDist, 8.5)
+			end
 
 			local standY = groundY + ((hum.HipHeight > 0 and (hrp.Size.Y * 0.5 + hum.HipHeight)) or 3.0)
 			standY = math.clamp(standY, groundY + 2.2, groundY + 4.2)
@@ -6496,16 +8025,22 @@ local PVECombat = (function()
 			elseif destPos.Y < (groundY + 2.5) then
 				destPos = Vector3.new(destPos.X, groundY + 2.5, destPos.Z)
 			end
-			local aimAt = Vector3.new(tPos.X, destPos.Y, tPos.Z)
+			local aimAt = Vector3.new(aimPart.Position.X, destPos.Y, aimPart.Position.Z)
 			if (aimAt - destPos).Magnitude < 0.1 then
 				aimAt = destPos + flatLook
 			end
 			teleportZeroVel(hrp, CFrame.lookAt(destPos, aimAt), false)
-		elseif rt.lastHoverActive then
-			destroyHoverStabilizer()
+		else
+			if rt.lastHoverActive then
+				destroyHoverStabilizer()
+			end
+			if rt.skillCommitKeepGrounded and hum.FloorMaterial == Enum.Material.Air and not hrp.Anchored then
+				sp.snapGroundedForCast(hrp, hum, target, groundY)
+			end
+			sp.aimForTarget(hrp, target, rt.skillCommitAimMode or "FaceFlat", rt.skillCommitSkill == "HollowPurple200", rt.skillCommitSkill)
 		end
 
-		runCombatAttackCycle(hrp, hum, (hrp.Position - tPos).Magnitude, now, maxM1Dist or 15)
+		runCombatAttackCycle(hrp, hum, (hrp.Position - aimPart.Position).Magnitude, now, maxM1Dist or 15, target, groundY)
 		return holdSkillCommit
 	end
 
@@ -6659,9 +8194,13 @@ local PVECombat = (function()
 
 		local fxFolder = Workspace:FindFirstChild("Effects")
 		if fxFolder then
+			local ownShrineLive = now < (rt.ownIncompleteShrineUntil or 0)
 			for _, ch in ipairs(fxFolder:GetChildren()) do
 				local low = string.lower(ch.Name)
+				local isShrineFx = (string.find(low, "shrine", 1, true) ~= nil or string.find(low, "borderflames", 1, true) ~= nil)
+					and string.find(low, "malevolentshrine", 1, true) == nil
 				if string.find(low, "simpledomain", 1, true) == nil
+					and not (ownShrineLive and isShrineFx)
 					and (string.find(low, "domain", 1, true) ~= nil
 						or string.find(low, "unlimitedvoid", 1, true) ~= nil
 						or string.find(low, "malevolentshrine", 1, true) ~= nil
@@ -6859,7 +8398,7 @@ local PVECombat = (function()
 		return false, ""
 	end
 
-	local function hasActiveVisualEmitter(inst: Instance): boolean
+	local function hasActiveVisualEmitter(inst: Instance, requireAny: boolean?): boolean
 		local sawAny = false
 		for _, d in ipairs(inst:GetDescendants()) do
 			if d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") then
@@ -6869,6 +8408,9 @@ local PVECombat = (function()
 				end
 			end
 		end
+		if requireAny then
+			return false
+		end
 		return not sawAny
 	end
 
@@ -6876,6 +8418,7 @@ local PVECombat = (function()
 		table.clear(rt.gojoMineZones)
 		if rt.activeMapKind ~= "Gojo" then
 			rt.cachedGojoHazard = nil
+			rt.wasUsingPurpleCover = false
 			return nil
 		end
 		if (now - rt.lastFxScanAt) < 0.03 then
@@ -6887,6 +8430,7 @@ local PVECombat = (function()
 		local slabsFolder = Workspace:FindFirstChild("WeeklyGojoSlabs")
 		local hasPurpleNuke = false
 		local hasHollowPurple = false
+		local sawBurstFinishVfx = false
 		local purplePos: Vector3? = nil
 		local lanePos: Vector3? = nil
 		local laneDir: Vector3? = nil
@@ -6904,20 +8448,33 @@ local PVECombat = (function()
 				local n = ch.Name
 				-- Track active Blue Mines on floor for grounded avoidance (do not hover sky for 10s mines!)
 				if n == "WeeklyGojoBlueMineSwirl" or n == "WeeklyGojoBlueMineRim" or n == "WeeklyBossOrb" then
-					if hasActiveVisualEmitter(ch) then
+					if hasActiveVisualEmitter(ch, false) then
 						local mp = getInstanceWorldPos(ch)
 						if mp and (mp - myPos).Magnitude <= 50 then
 							table.insert(rt.gojoMineZones, mp)
 						end
 					end
-				elseif n == "WeeklyBossHollowPurple200" or n == "WeeklyGojoPurpleCore" or n == "WeeklyGojoPurpleShell" then
-					hasPurpleNuke = true
-					hasHollowPurple = true
-					purplePos = getInstanceWorldPos(ch) or purplePos
+				-- Post-burst UnlimitedPurple VFX (spawned AFTER detonation! Never trigger sky evade on these!)
+				elseif n == "WeeklyBossHollowPurple200" or n == "WeeklyGojoPurpleShell" or n == "WeeklyGojoPurpleDust" or n == "WeeklyGojoPurpleAsh" or n == "WeeklyGojoPurpleLight" then
+					sawBurstFinishVfx = true
+				-- Pre-burst UnlimitedPurple markers (while charging/collapsing BEFORE burst)
+				elseif n == "WeeklyGojoMaxBlue" then
+					if hasActiveVisualEmitter(ch, true) then
+						hasPurpleNuke = true
+						hasHollowPurple = true
+						purplePos = getInstanceWorldPos(ch) or purplePos
+					end
+				elseif n == "WeeklyGojoPurpleCore" then
+					local pl = ch:FindFirstChildWhichIsA("PointLight", true)
+					if pl and pl.Enabled and pl.Brightness > 0.25 then
+						hasPurpleNuke = true
+						hasHollowPurple = true
+						purplePos = getInstanceWorldPos(ch) or purplePos
+					end
 				elseif n == "WeeklyBossHollowPurple" or n == "HollowPurple" then
-					if hasActiveVisualEmitter(ch) then
+					if hasActiveVisualEmitter(ch, true) then
 						local pp = getInstanceWorldPos(ch)
-						if pp and Vector3.new(pp.X - myPos.X, 0, pp.Z - myPos.Z).Magnitude <= 22 then
+						if pp and Vector3.new(pp.X - myPos.X, 0, pp.Z - myPos.Z).Magnitude <= 22 and math.abs(pp.Y - groundY) <= 32 then
 							hasHollowPurple = true
 							purplePos = pp
 							dangerHeight = 26
@@ -6939,18 +8496,36 @@ local PVECombat = (function()
 				elseif n == "WeeklyGojoCoverShade" then
 					local beam = ch:FindFirstChildWhichIsA("Beam", true)
 					local isBadCrimson = false
-					if beam and beam.Color then
-						local kps = beam.Color.Keypoints
-						if kps and #kps > 0 then
-							local c = kps[1].Value
-							if c.R > 0.72 and c.G < 0.35 and c.B < 0.35 then
-								isBadCrimson = true
+					local isFadingPostBurst = false
+					if beam then
+						if not beam.Enabled then
+							isFadingPostBurst = true
+						elseif beam.Color then
+							local kps = beam.Color.Keypoints
+							if kps and #kps > 0 then
+								local c = kps[1].Value
+								if c.R > 0.72 and c.G < 0.35 and c.B < 0.35 then
+									isBadCrimson = true
+								elseif beam.LightEmission >= 0.9 or (c.R >= 0.70 and c.G >= 0.82 and c.B >= 0.90) then
+									-- WeeklyGojoCover sets Beam.LightEmission=1 & Color(190,225,255) during post-burst fade!
+									isFadingPostBurst = true
+									sawBurstFinishVfx = true
+								end
 							end
 						end
+					else
+						isFadingPostBurst = true
 					end
-					if not isBadCrimson then
+					if not isBadCrimson and not isFadingPostBurst then
 						local sp = getInstanceWorldPos(ch)
 						if sp then
+							-- Place squarely inside shelter Spot (+5 studs along Shade LookVector) so never clipping slab wall
+							if ch:IsA("BasePart") then
+								local lookXZ = Vector3.new(ch.CFrame.LookVector.X, 0, ch.CFrame.LookVector.Z)
+								if lookXZ.Magnitude > 0.05 then
+									sp = ch.Position + lookXZ.Unit * 5.0
+								end
+							end
 							local d = (sp - myPos).Magnitude
 							if d < coverDist then
 								coverDist = d
@@ -7022,7 +8597,7 @@ local PVECombat = (function()
 				if desc:IsA("Sound") and desc.Name == "HollowPurple200AimLoop" and desc.IsPlaying then
 					hasHollowPurple = true
 					break
-				elseif desc.Name == "HollowCharged" and hasActiveVisualEmitter(desc) then
+				elseif desc.Name == "HollowCharged" and hasActiveVisualEmitter(desc, true) then
 					hasHollowPurple = true
 					break
 				end
@@ -7060,7 +8635,27 @@ local PVECombat = (function()
 			end
 		end
 
-		if (hasPurpleNuke or coverPos ~= nil) and not coverPos and slabsFolder then
+		if sawBurstFinishVfx then
+			rt.purpleBurstDoneUntil = math.max(rt.purpleBurstDoneUntil or 0, now + 2.4)
+			rt.gojoHoldOffUntil = 0
+		elseif rt.wasUsingPurpleCover and coverPos == nil and not hasPurpleNuke then
+			-- Wall shelter just completed: prevent post-cover sky bounce and return cleanly to Boss
+			rt.purpleBurstDoneUntil = math.max(rt.purpleBurstDoneUntil or 0, now + 1.8)
+			rt.gojoHoldOffUntil = 0
+		end
+		rt.wasUsingPurpleCover = (coverPos ~= nil)
+
+		if now < (rt.purpleBurstDoneUntil or 0) then
+			-- Ignore residual Purple nuke / fade visuals right after wall detonation finishes
+			hasPurpleNuke = false
+			coverPos = nil
+			if not lanePos then
+				hasHollowPurple = false
+			end
+		end
+
+		local hasLivingSlabs = (slabsFolder ~= nil and #slabsFolder:GetChildren() > 0)
+		if (hasPurpleNuke and not sawBurstFinishVfx) and not coverPos and hasLivingSlabs and slabsFolder then
 			local refPurple = purplePos or bossPos or myPos
 			for _, slab in ipairs(slabsFolder:GetChildren()) do
 				local glow = slab:FindFirstChild("WeeklyGojoCoverGlow")
@@ -7085,16 +8680,21 @@ local PVECombat = (function()
 		end
 
 		if hasHollowPurple or hasPurpleNuke or coverPos ~= nil then
-			if hasPurpleNuke then
+			if hasPurpleNuke and coverPos == nil and now >= (rt.purpleBurstDoneUntil or 0) then
 				rt.gojoHoldOffUntil = math.max(rt.gojoHoldOffUntil, now + 0.08)
+			else
+				rt.gojoHoldOffUntil = 0
 			end
 			if coverPos then
+				local _, curHrp, curHum = GameBridge:GetCharacterParts()
+				local sy = groundY + ((curHum and curHum.HipHeight > 0 and curHrp and (curHrp.Size.Y * 0.5 + curHum.HipHeight)) or 3.0)
+				sy = math.clamp(sy, groundY + 2.2, groundY + 4.2)
 				rt.cachedGojoHazard = {
 					isLethalNuke = true,
 					isHollowPurple = true,
 					useCover = true,
 					groundOrbit = false,
-					pos = Vector3.new(coverPos.X, groundY + 2.5, coverPos.Z),
+					pos = Vector3.new(coverPos.X, sy, coverPos.Z),
 					reason = "Evading Hollow Purple -> Cover!",
 				}
 			elseif lanePos and laneDir then
@@ -7311,8 +8911,12 @@ local PVECombat = (function()
 			enforceEnemyNoCollide(target and target.model or nil, now)
 			pcall(hum.SetStateEnabled, hum, Enum.HumanoidStateType.Climbing, false)
 			if hum:GetState() == Enum.HumanoidStateType.Climbing then
-				rt.bossClimbBreakUntil = math.max(rt.bossClimbBreakUntil, now + 0.55)
-				rt.lastAction = "Anti-Climb Breakaway!"
+				if now < (rt.purpleBurstDoneUntil or 0) or rt.wasUsingPurpleCover then
+					pcall(hum.ChangeState, hum, Enum.HumanoidStateType.Running)
+				else
+					rt.bossClimbBreakUntil = math.max(rt.bossClimbBreakUntil, now + 0.55)
+					rt.lastAction = "Anti-Climb Breakaway!"
+				end
 			end
 		else
 			pcall(hum.SetStateEnabled, hum, Enum.HumanoidStateType.Climbing, true)
@@ -7340,7 +8944,7 @@ local PVECombat = (function()
 			return
 		end
 
-		if cfg.AutoFarm and rt.activeMapKind == "Gojo" and now < rt.gojoHoldOffUntil and (not bossDomain or not bossDomain.inClash) then
+		if cfg.AutoFarm and rt.activeMapKind == "Gojo" and now < rt.gojoHoldOffUntil and now >= (rt.purpleBurstDoneUntil or 0) and (not bossDomain or not bossDomain.inClash) then
 			clearSkillCommitInsurance()
 			if rt.blockingActive then
 				setBlockState(false)
@@ -7403,7 +9007,7 @@ local PVECombat = (function()
 			setBlockState(false)
 		end
 
-		if cfg.AutoFarm then
+		if cfg.AutoFarm and now >= (rt.purpleBurstDoneUntil or 0) then
 			local climbDetected = false
 			local function isFootAboveHead(rootPart: BasePart, modelObj: Model?): boolean
 				local npcHum = modelObj and modelObj:FindFirstChildOfClass("Humanoid")
@@ -7448,7 +9052,9 @@ local PVECombat = (function()
 		local gojoRctActive = (gojoRctRaw ~= nil and gojoRctRaw ~= false)
 
 		local stayStunAir = cfg.AutoFarm and (now < rt.stunEvadeUntil)
+			and (stunned or not ((isSkillCommitHoldActive(target, hrp, now) and rt.skillCommitIgnoreEarlyHp) or rt.chantingActive))
 		local climbBreak = cfg.AutoFarm and (now < rt.bossClimbBreakUntil)
+			and not (isSkillCommitHoldActive(target, hrp, now) and rt.skillCommitIgnoreEarlyHp and hum:GetState() ~= Enum.HumanoidStateType.Climbing)
 		rt.inAirWeave = false
 
 		if rt.inLowHpRetreat and not gojoHazard and not gojoEntering and not climbBreak and not stayStunAir then
@@ -7466,13 +9072,20 @@ local PVECombat = (function()
 			local orbPos = gojoHazard.pos
 			local tPos = target.root.Position
 			teleportZeroVel(hrp, CFrame.lookAt(orbPos, Vector3.new(tPos.X, orbPos.Y, tPos.Z)), false)
-			runCombatAttackCycle(hrp, hum, (hrp.Position - tPos).Magnitude, now, 15)
+			runCombatAttackCycle(hrp, hum, (hrp.Position - tPos).Magnitude, now, 15, target, groundY)
 			rt.modeLabel = gojoHazard.reason
 			return
 		end
 
 		if manualEvading or rt.inLowHpRetreat or climbBreak or (gojoHazard and not gojoHazard.isLethalNuke and not gojoHazard.isHollowPurple) or stayStunAir or gojoEntering then
 			clearSkillCommitInsurance()
+			if rt.chantingActive then
+				local acRel = getCombatController("Ability/AbilityController")
+				if acRel and type(acRel.ReleaseAbility) == "function" then
+					pcall(acRel.ReleaseAbility, acRel, nil, true)
+				end
+				rt.chantingActive = false
+			end
 			if rt.m1Active then
 				setM1State(false)
 			end
@@ -7551,41 +9164,13 @@ local PVECombat = (function()
 			rt.modeLabel = "Breaking Gojo RCT!"
 		elseif holdSkillCommit then
 			rt.modeLabel = "Skill Commit (" .. (rt.skillCommitSkill ~= "" and rt.skillCommitSkill or "Hit Hold") .. ")"
+		elseif rt.targetHoldSkills and rt.targetHoldReason ~= "" then
+			rt.modeLabel = "Holding Skills (" .. rt.targetHoldReason .. ")"
 		elseif rt.activeMapKind == "Gojo" and target.isBoss then
 			rt.modeLabel = (not rt.allSkillsOnCD or rt.hasReadyGear) and "Boss Skills Burst (Gojo)" or "Boss M1 Filler (Gojo)"
 		else
 			rt.modeLabel = target.isBoss and ((not rt.allSkillsOnCD or rt.hasReadyGear) and "Boss Skills Burst" or "Boss M1 Filler") or ((not rt.allSkillsOnCD or rt.hasReadyGear) and "Skills Burst (Mobs)" or "M1 Filler (Mobs)")
 		end
-	end
-
-	local function isDeltaXMobile(): boolean
-		if not UserInputService.TouchEnabled then
-			return false
-		end
-		local execName = ""
-		pcall(function()
-			local okG, genv = pcall(function()
-				return getgenv and getgenv()
-			end)
-			local fn = (okG and type(genv) == "table" and (genv.identifyexecutor or genv.getexecutorname))
-				or rawget(_G, "identifyexecutor")
-				or rawget(_G, "getexecutorname")
-			if type(fn) ~= "function" then
-				local okF, fenv = pcall(function()
-					return getfenv and getfenv(0)
-				end)
-				if okF and type(fenv) == "table" then
-					fn = fenv.identifyexecutor or fenv.getexecutorname
-				end
-			end
-			if type(fn) == "function" then
-				execName = string.lower(tostring(fn() or ""))
-			end
-		end)
-		if string.find(execName, "delta", 1, true) ~= nil then
-			return true
-		end
-		return (not UserInputService.KeyboardEnabled) and (not UserInputService.MouseEnabled)
 	end
 
 	local function patchCameraHandlerModule(chMod: any)
@@ -7825,6 +9410,24 @@ local PVECombat = (function()
 					end)
 				end)
 			end
+			if type(skNet.BlackFlashProgress) == "table" and type(skNet.BlackFlashProgress.listen) == "function" then
+				pcall(function()
+					skNet.BlackFlashProgress.listen(function(val)
+						if not rt.destroyed then
+							rt.blackFlashMeter = tonumber(val) or 0
+						end
+					end)
+				end)
+			end
+			if type(skNet.EnableEnergy) == "table" and type(skNet.EnableEnergy.listen) == "function" then
+				pcall(function()
+					skNet.EnableEnergy.listen(function(val)
+						if not rt.destroyed then
+							rt.energyEmpowered = (val == true)
+						end
+					end)
+				end)
+			end
 		end
 
 		local agBridge = GameBridge:GetClientBridge("Agent")
@@ -7859,6 +9462,8 @@ local PVECombat = (function()
 				rt.activeTargetHp = 0
 				clearSkillCommitInsurance()
 				rt.gojoHoldOffUntil = 0
+				rt.purpleBurstDoneUntil = 0
+				rt.wasUsingPurpleCover = false
 				rt.inLowHpRetreat = false
 				rt.inAirWeave = false
 				rt.stunEvadeUntil = 0
@@ -7872,6 +9477,17 @@ local PVECombat = (function()
 				rt.stableFloorY = nil
 				rt.arenaCenter = nil
 				rt.chargeObj = nil
+				rt.chantingActive = false
+				rt.chargeAbilityName = ""
+				rt.pendingVariantSlot = 0
+				rt.pendingVariantSkill = ""
+				rt.pendingVariantEnergy = nil
+				rt.pendingVariantUntil = 0
+				rt.ownIncompleteShrineStartAt = 0
+				rt.ownIncompleteShrineUntil = 0
+				rt.ownIncompleteShrineOrigin = nil
+				rt.nailVolleyCastAt = 0
+				rt.lastMaxBlueCastAt = 0
 				if isDeltaXMobile() then
 					task.delay(0.15, function() enforceMobileCamUnlock(true) end)
 					task.delay(0.6, function() enforceMobileCamUnlock(true) end)
@@ -7927,6 +9543,9 @@ local PVECombat = (function()
 			rt.lastStunAt = 0
 			rt.manualEvadeUntil = 0
 			rt.bossClimbBreakUntil = 0
+			rt.gojoHoldOffUntil = 0
+			rt.purpleBurstDoneUntil = 0
+			rt.wasUsingPurpleCover = false
 			rt.cachedGojoHazard = nil
 			rt.autoBlockUntil = 0
 			rt.blockCooldownUntil = 0
@@ -7935,6 +9554,19 @@ local PVECombat = (function()
 			rt.hasReadyGear = false
 			rt.activeTargetModel = nil
 			rt.activeTargetHp = 0
+			rt.pendingVariantSlot = 0
+			rt.pendingVariantSkill = ""
+			rt.pendingVariantEnergy = nil
+			rt.pendingVariantUntil = 0
+			rt.chantingActive = false
+			rt.chargeAbilityName = ""
+			rt.targetDownModel = nil
+			rt.targetWasRagdolled = false
+			rt.targetRagdollAt = 0
+			rt.targetGetUpIFrameUntil = 0
+			rt.targetHoldReason = ""
+			rt.targetHoldSkills = false
+			rt.targetHoldAllAttacks = false
 			clearSkillCommitInsurance()
 			if rt.m1Active then
 				setM1State(false)
@@ -7959,8 +9591,10 @@ local PVECombat = (function()
 		end
 	end
 
+	CombatMod._sp = sp
+
 	function CombatMod:GetStatusText(): string
-		local _, _, hum = GameBridge:GetCharacterParts()
+		local char, _, hum = GameBridge:GetCharacterParts()
 		local hpStr = hum and string.format("%.0f/%.0f (%.0f%%)", hum.Health, math.max(hum.MaxHealth, 1), (hum.Health / math.max(hum.MaxHealth, 1)) * 100) or "N/A"
 		local ac = getCombatController("Agent/AgentController")
 		local awPct = (ac and tonumber(ac.AwakeningProgress)) or rt.awakeningPct or 0
@@ -7968,6 +9602,9 @@ local PVECombat = (function()
 		local awStr = awAct
 			and "ACTIVE"
 			or ((cfg.AutoAwaken and awPct >= 100) and "100% (Activating)" or string.format("%d%%", math.round(awPct)))
+		local ceBars = math.floor(((rt.blackFlashMeter or 0) + 0.005) / (100 / 6))
+		local ceOn = (char and char:GetAttribute("Energy") == true) or rt.energyEmpowered == true
+		local ceStr = string.format("%d/6%s", ceBars, ceOn and " ON" or "")
 		local skStr = rt.totalSkillsCount > 0 and string.format("%d/%d Ready", rt.readySkillsCount, rt.totalSkillsCount) or "Unbound"
 		local dec = PVERun:GetRunDecision()
 		local snap = PVERun:GetRunSnapshot()
@@ -7975,18 +9612,17 @@ local PVECombat = (function()
 			or (snap and tostring(snap.lifecycle or "Active"))
 			or "No Run"
 		return string.format(
-			"State: %s | Map: %s | Run: %s | HP: %s | Awaken: %s\nTarget (Nearest): %s (%s) | Skills: %s | Domain: %s\nSmart Farm: Skills -> Gear -> M1 + Anti-Climb + Regen (<%d%% -> %d%%) | Last: %s",
+			"State: %s | Map: %s | Run: %s | HP: %s | Awaken: %s | Bars: %s\nTarget (Nearest): %s (%s) | Skills: %s | Domain: %s\nSmart Combos: Shrine+Fuga / WCS / 200%% Purple / Stun-Down-IFrame Skill Hold | Last: %s",
 			rt.modeLabel,
 			rt.activeMapKind,
 			runStr,
 			hpStr,
 			awStr,
+			ceStr,
 			rt.targetName,
 			rt.targetHpText,
 			skStr,
 			rt.domainStatusLabel,
-			LOW_HP_RETREAT_PCT,
-			LOW_HP_RESUME_PCT,
 			rt.lastAction
 		)
 	end
@@ -8368,8 +10004,8 @@ buildTabSafe(tabCombat, "Combat & Farm", function(Tab)
 	Tab:CreateSection("Auto Farm & Continuous Awaken")
 
 	uiControls.AutoFarm = Tab:CreateToggle({
-		Name = "Auto Farm (Map-Aware Mobs & Bosses)",
-		Description = "PVEWorld Only • All Bosses Anti-Climb/Anti-Domain • Gojo Fast Rock Evade & Auto-Block Blue",
+		Name = "Auto Farm (Smart Combos & Zero-Whiff)",
+		Description = "Smart CE Variants (Shrine+Fuga, WCS, Chant->200% Purple, MaxBlue->Red, All Chars) + Stun/Down/IFrame Skill Hold + Aim/Commit Lock",
 		CurrentValue = featureStates.AutoFarm,
 		Callback = function(on: boolean)
 			if _isResetting then return end
@@ -8422,8 +10058,8 @@ buildTabSafe(tabCards, "Cards & Replay", function(Tab)
 	})
 
 	uiControls.AutoPickAugment = Tab:CreateToggle({
-		Name = "Auto Select Best Card",
-		Description = "Always prioritizes Damage / Ability Haste / Boss-DPS cards over utility or heal",
+		Name = "Auto Select Best Card (Damage Only)",
+		Description = "Waits for cards to settle cleanly, then strictly prioritizes Pure Damage & DPS multipliers (ignores heal/utility)",
 		CurrentValue = featureStates.AutoPickAugment,
 		Callback = function(on: boolean)
 			if _isResetting then return end
