@@ -3761,7 +3761,6 @@ local GameBridge = (function()
 
 		loadingModules[inst] = nil
 		if not done then
-			badModules[inst] = true
 			return nil
 		end
 		if okReq and reqRes ~= nil then
@@ -4209,11 +4208,38 @@ local PVERun = (function()
 		return false
 	end
 
+	local function getRunUiStore(): any
+		local clientFolder = ReplicatedStorage:FindFirstChild("Client")
+		local reactFolder = clientFolder and clientFolder:FindFirstChild("React")
+		local intsFolder = reactFolder and reactFolder:FindFirstChild("Interfaces")
+		local pveUi = intsFolder and intsFolder:FindFirstChild("PVERunInterface")
+		local storeInst = pveUi and pveUi:FindFirstChild("Store")
+		if storeInst and storeInst:IsA("ModuleScript") then
+			return GameBridge:GetCachedModule(storeInst) or GameBridge:SafeRequireTimed(storeInst, 0.5)
+		end
+		return nil
+	end
+
+	local function readRunUiState(): any
+		local stMod = getRunUiStore()
+		if type(stMod) == "table" and type(stMod.GetState) == "function" then
+			local ok, st = pcall(stMod.GetState, stMod)
+			if ok and type(st) == "table" then
+				return st
+			end
+		end
+		return nil
+	end
+
 	local function scoreAugmentOffer(offer: any): (number, string, boolean, number)
 		local cards = offer.cards
 		local augMod = GameBridge:GetSharedData("PVE/Augments")
 		local augIdxMod = GameBridge:GetSharedData("PVE/AugmentIndex")
+		local storeState = readRunUiState()
 		local idxData = GameBridge:GetDataKey("PvE/AugmentIndex")
+		if type(idxData) ~= "table" and type(storeState) == "table" and type(storeState.augmentIndex) == "table" then
+			idxData = storeState.augmentIndex
+		end
 		local curAgent = getCurrentAgentId()
 		local hpRatio = getLocalHpRatio()
 
@@ -4341,51 +4367,106 @@ local PVERun = (function()
 			return
 		end
 		local rev = tostring(offer.revision or 0)
-		local key = tostring(offer.offerId) .. ":" .. tostring(offer.pickNumber) .. ":" .. rev
+		local key = tostring(offer.offerId) .. ":" .. tostring(offer.pickNumber) .. ":" .. rev .. ":" .. tostring(offer.endsAt or 0)
 		if not forceNow and key == lastAugmentPickKey then
 			return
 		end
 		lastAugmentPickKey = key
 
-		local chosenIndex, chosenLabel, needsGems, gemAmt = scoreAugmentOffer(offer)
 		local offerId = offer.offerId
-
-		local function sendOnce(delaySec: number, isRetry: boolean)
-			task.delay(delaySec, function()
-				if not running or (not forceNow and not config.AutoPickAugment) then
-					return
-				end
-				if currentOffer == nil or currentOffer.offerId ~= offerId or tostring(currentOffer.revision or 0) ~= rev then
-					return
-				end
-				local net = GameBridge:GetNetwork("PVERun")
-				if net and net.AugmentPick and type(net.AugmentPick.send) == "function" then
-					local ok = pcall(function()
-						net.AugmentPick.send({
-							offerId = offerId,
-							index = chosenIndex,
-						})
-					end)
-					if ok then
-						if chosenIndex > 0 then
-							sessionPickedAugments[chosenLabel] = true
-						end
-						local suffix = needsGems and string.format(" (+%d Gem)", gemAmt) or " (Best Fit)"
-						lastPickSummary = chosenLabel .. suffix
-						if not isRetry and notifyCb then
-							notifyCb("Auto Augment", "Picked " .. lastPickSummary, Color3.fromRGB(52, 211, 153), 2.5)
-						end
-					end
-				end
+		local function trySendPick(isRetry: boolean): boolean
+			if not running or (not forceNow and not config.AutoPickAugment) then
+				return false
+			end
+			if currentOffer == nil or currentOffer.offerId ~= offerId or tostring(currentOffer.revision or 0) ~= rev then
+				return false
+			end
+			local net = GameBridge:GetNetwork("PVERun", true, 1.0)
+			if not (net and net.AugmentPick and type(net.AugmentPick.send) == "function") then
+				return false
+			end
+			local chosenIndex, chosenLabel, needsGems, gemAmt = scoreAugmentOffer(offer)
+			local ok = pcall(function()
+				net.AugmentPick.send({
+					offerId = offerId,
+					index = chosenIndex,
+				})
 			end)
+			if ok then
+				if chosenIndex > 0 then
+					sessionPickedAugments[chosenLabel] = true
+				end
+				local suffix = needsGems and string.format(" (+%d Gem)", gemAmt) or " (Best Fit)"
+				lastPickSummary = chosenLabel .. suffix
+				if not isRetry and notifyCb then
+					notifyCb("Auto Augment", "Picked " .. lastPickSummary, Color3.fromRGB(52, 211, 153), 2.5)
+				end
+				return true
+			end
+			return false
 		end
 
 		if forceNow then
-			sendOnce(0, false)
-		else
-			sendOnce(0.55, false)
-			sendOnce(2.35, true)
+			trySendPick(false)
+			return
 		end
+
+		task.spawn(function()
+			local startedAt = os.clock()
+			local visibleAt = (offer.title ~= nil) and startedAt or 0
+			local fallbackDelay = (offer.title ~= nil) and 0.9 or 2.25
+			while running and config.AutoPickAugment do
+				if currentOffer == nil or currentOffer.offerId ~= offerId or tostring(currentOffer.revision or 0) ~= rev then
+					return
+				end
+				local now = os.clock()
+				local elapsed = now - startedAt
+				local serverNow = 0
+				pcall(function()
+					serverNow = Workspace:GetServerTimeNow()
+				end)
+				local endsAt = tonumber(offer.endsAt) or 0
+				local remaining = (endsAt > 0 and serverNow > 0) and (endsAt - serverNow) or 99
+				if remaining <= 2.2 then
+					break
+				end
+
+				local st = readRunUiState()
+				if type(st) == "table" and st.augmentOffer ~= nil then
+					if st.augmentOffer == false then
+						return
+					end
+					if type(st.augmentOffer) == "table" and st.augmentOffer.offerId == offerId then
+						if st.augmentOfferHidden ~= true then
+							if visibleAt == 0 then
+								visibleAt = now
+							end
+							if (now - visibleAt) >= 0.65 then
+								break
+							end
+						end
+					end
+				elseif elapsed >= fallbackDelay then
+					break
+				end
+
+				if elapsed >= 4.2 then
+					break
+				end
+				task.wait(0.12)
+			end
+
+			if trySendPick(false) then
+				task.delay(1.8, function()
+					if not running or not config.AutoPickAugment then
+						return
+					end
+					if currentOffer and currentOffer.offerId == offerId and tostring(currentOffer.revision or 0) == rev then
+						trySendPick(true)
+					end
+				end)
+			end
+		end)
 	end
 
 	local function myDecisionChoice(dec: any): string?
@@ -4445,14 +4526,9 @@ local PVERun = (function()
 				return true, false, "SummaryMounted"
 			end
 		end
-		local rc = GameBridge:GetCachedController("RunController", true)
-		if type(rc) == "table" and type(rc.Store) == "table" and type(rc.Store.GetState) == "function" then
-			local okSt, st = pcall(function()
-				return rc.Store:GetState()
-			end)
-			if okSt and type(st) == "table" and st.summary ~= nil and st.summary ~= false then
-				return true, false, "StoreSummaryOpen"
-			end
+		local uiSt = readRunUiState()
+		if type(uiSt) == "table" and uiSt.summary ~= nil and uiSt.summary ~= false then
+			return true, false, "StoreSummaryOpen"
 		end
 		return false, false, "WaitingSummary"
 	end
@@ -4551,15 +4627,69 @@ local PVERun = (function()
 		end)
 	end
 
+	local function syncFromUiStore()
+		if not running or GameBridge:IsUiBuildMode() then
+			return
+		end
+		local st = readRunUiState()
+		if type(st) ~= "table" then
+			return
+		end
+		if type(st.snapshot) == "table" then
+			if st.snapshot.runId ~= nil and st.snapshot.runId ~= currentRunId then
+				currentRunId = st.snapshot.runId
+				currentOffer = nil
+				currentRunSummary = nil
+				currentRunDecision = nil
+				lastReplayKey = ""
+				lastAugmentPickKey = ""
+				lastWaveBannerPhase = ""
+				lastWaveBannerWave = 0
+				runEndedAt = 0
+				replayWaitState = "Idle"
+				replayWaitSeq += 1
+				table.clear(sessionPickedAugments)
+			end
+			if currentRunSnap == nil then
+				currentRunSnap = st.snapshot
+			end
+		end
+		if type(st.augmentHeld) == "table" and LocalPlayer then
+			local myHeld = st.augmentHeld[LocalPlayer.UserId]
+			if type(myHeld) == "table" then
+				for _, item in ipairs(myHeld) do
+					if type(item) == "table" and type(item.id) == "string" then
+						sessionPickedAugments[item.id] = true
+					end
+				end
+			end
+		end
+		if type(st.summary) == "table" and currentRunSummary == nil then
+			currentRunSummary = st.summary
+		end
+		if type(st.decision) == "table" and currentRunDecision == nil then
+			currentRunDecision = st.decision
+			if config.AutoReplay then
+				tryAutoReplay("store_dec")
+			end
+		end
+		if type(st.augmentOffer) == "table" and type(st.augmentOffer.cards) == "table" and #st.augmentOffer.cards > 0 then
+			dispatchAugmentOfferPick(st.augmentOffer, false)
+		elseif st.augmentOffer == false and currentOffer ~= nil then
+			currentOffer = nil
+		end
+	end
+
 	local function bindListeners()
 		if runListenersBound or GameBridge:IsUiBuildMode() then
 			return
 		end
-		local pveRun = GameBridge:GetNetwork("PVERun")
+		local pveRun = GameBridge:GetNetwork("PVERun", true, 1.0)
 		if type(pveRun) ~= "table" then
 			return
 		end
 		runListenersBound = true
+		syncFromUiStore()
 		pcall(function()
 			if pveRun.Snapshot and type(pveRun.Snapshot.listen) == "function" then
 				pveRun.Snapshot.listen(function(snap)
@@ -4745,8 +4875,11 @@ local PVERun = (function()
 
 	function RunMod:SetAutoPickAugment(b: boolean)
 		config.AutoPickAugment = b == true
-		if config.AutoPickAugment and currentOffer then
-			dispatchAugmentOfferPick(currentOffer, false)
+		if config.AutoPickAugment then
+			syncFromUiStore()
+			if currentOffer then
+				dispatchAugmentOfferPick(currentOffer, false)
+			end
 		end
 	end
 
@@ -4927,12 +5060,13 @@ local PVERun = (function()
 
 	task.spawn(function()
 		while running do
-			task.wait(0.9)
+			task.wait(0.45)
 			if not running then
 				break
 			end
 			if not GameBridge:IsUiBuildMode() then
 				bindListeners()
+				syncFromUiStore()
 			end
 		end
 	end)
@@ -4962,9 +5096,30 @@ local PVECombat = (function()
 	local LOW_HP_RETREAT_PCT = 35
 	local LOW_HP_RESUME_PCT = 75
 	local LOW_HP_HOVER_HEIGHT = 38
-	local AIR_EVADE_HEIGHT = 28
+	local AIR_EVADE_HEIGHT = 34
+	local EVADE_SIDE_OFFSET = 28
 	local STUN_EVADE_SEC = 0.85
 	local CD_WEAVE_SEC = 0.85
+	local DOMAIN_SAFE_DIST = 158
+
+	local DOMAIN_SKILL_PATTERNS = {
+		"unlimitedvoid",
+		"malevolentshrine",
+		"newshrine",
+		"daburadomain",
+		"jogodomain",
+		"deadlysentencing",
+		"authenticmutuallove",
+		"yujidomain",
+		"seniordomain",
+		"soulshrine",
+		"capitalpunishment",
+		"hakaridomain",
+		"idledeathgamble",
+		"coffin",
+		"selfembodiment",
+		"horizon",
+	}
 
 	local DEFAULT_NPC_CONST = {
 		Tag = "RegisteredNPC",
@@ -4999,6 +5154,7 @@ local PVECombat = (function()
 		destroyed = false,
 		listenersBound = false,
 		hbConn = nil :: RBXScriptConnection?,
+		stepConn = nil :: RBXScriptConnection?,
 		charConn = nil :: RBXScriptConnection?,
 		camLockBound = false,
 		chModRef = nil :: any,
@@ -5025,7 +5181,20 @@ local PVECombat = (function()
 		activeStates = {} :: { [string]: number },
 		lastStunLabel = "",
 		lastGroundY = nil :: number?,
+		stableFloorY = nil :: number?,
+		arenaCenter = nil :: Vector3?,
 		lastAnchorPos = nil :: Vector3?,
+		bossClimbBreakUntil = 0,
+		lastCollideSweepAt = 0,
+		lastDomainTryAt = 0,
+		lastSimpleDomAt = 0,
+		lastFxScanAt = 0,
+		domainClashActive = false,
+		domainClashEndAt = 0,
+		activeMapKind = "Standard",
+		domainStatusLabel = "Clear",
+		cachedGojoHazard = nil :: any,
+		_domUtilRef = nil :: any,
 		bossAliveNow = false,
 		targetName = "None",
 		targetHpText = "-",
@@ -5197,7 +5366,7 @@ local PVECombat = (function()
 
 	local function sampleArenaGroundY(refPos: Vector3, myChar: Model, targetModel: Model?): number
 		local excludes: { Instance } = { myChar }
-		for _, folderName in ipairs({ "Living", "PVEDeathOrbs", "PVENPCDrops", "Effects", "VFX" }) do
+		for _, folderName in ipairs({ "Living", "PVEDeathOrbs", "PVENPCDrops", "Effects", "VFX", "WeeklyGojoSlabs", "HitboxParts", "Debris", "RockCache", "Items", "Projectiles" }) do
 			local f = Workspace:FindFirstChild(folderName)
 			if f then
 				table.insert(excludes, f)
@@ -5210,9 +5379,25 @@ local PVECombat = (function()
 
 		local originY = math.min(refPos.Y + 45, 800)
 		local hit = Workspace:Raycast(Vector3.new(refPos.X, originY, refPos.Z), Vector3.new(0, -180, 0), rayParams)
-		if hit and hit.Position.Y > -420 then
-			rt.lastGroundY = hit.Position.Y
-			return hit.Position.Y
+		if hit and hit.Position.Y > -420 and hit.Normal.Y >= 0.65 then
+			local pickedY = hit.Position.Y
+			if rt.stableFloorY and (pickedY - rt.stableFloorY) > 18 then
+				local lowerHit = Workspace:Raycast(Vector3.new(refPos.X, rt.stableFloorY + 6, refPos.Z), Vector3.new(0, -90, 0), rayParams)
+				if lowerHit and lowerHit.Position.Y > -420 and lowerHit.Normal.Y >= 0.65 then
+					pickedY = lowerHit.Position.Y
+				end
+			end
+			rt.lastGroundY = pickedY
+			if not rt.stableFloorY or math.abs(pickedY - rt.stableFloorY) <= 14 then
+				rt.stableFloorY = pickedY
+			end
+			if not rt.arenaCenter then
+				rt.arenaCenter = Vector3.new(refPos.X, pickedY, refPos.Z)
+			end
+			return pickedY
+		end
+		if rt.stableFloorY and math.abs(refPos.Y - rt.stableFloorY) < 120 then
+			return rt.stableFloorY
 		end
 		if targetModel then
 			local tr = targetModel:FindFirstChild("HumanoidRootPart")
@@ -5228,6 +5413,128 @@ local PVECombat = (function()
 			return rt.lastGroundY
 		end
 		return math.max(refPos.Y - 3, -250)
+	end
+
+	local function getInstanceWorldPos(inst: Instance?): Vector3?
+		if not inst then
+			return nil
+		end
+		if inst:IsA("BasePart") then
+			return inst.Position
+		elseif inst:IsA("Attachment") then
+			return inst.WorldPosition
+		end
+		local holder = inst:FindFirstChild("Holder")
+		if holder and holder:IsA("BasePart") then
+			return holder.Position
+		end
+		if inst:IsA("Model") then
+			local okP, pv = pcall(function()
+				return inst.PrimaryPart and inst.PrimaryPart.Position or inst:GetPivot().Position
+			end)
+			if okP and typeof(pv) == "Vector3" then
+				return pv
+			end
+		end
+		local anyPart = inst:FindFirstChildWhichIsA("BasePart", true)
+		return anyPart and anyPart.Position or nil
+	end
+
+	local function enforceEnemyNoCollide(targetModel: Model?, now: number?)
+		if now and (now - rt.lastCollideSweepAt) < 0.25 then
+			return
+		end
+		if now then
+			rt.lastCollideSweepAt = now
+		end
+		local function stripModel(m: Instance?)
+			if not m or not m:IsA("Model") or m == (LocalPlayer and LocalPlayer.Character) or Players:GetPlayerFromCharacter(m) then
+				return
+			end
+			for _, desc in ipairs(m:GetDescendants()) do
+				if desc:IsA("BasePart") and desc.CanCollide then
+					desc.CanCollide = false
+				end
+			end
+		end
+		if targetModel then
+			stripModel(targetModel)
+		end
+		local living = Workspace:FindFirstChild("Living")
+		if living then
+			for _, ch in ipairs(living:GetChildren()) do
+				stripModel(ch)
+			end
+		end
+	end
+
+	local function computeSafeEvadePos(avoidPos: Vector3, groundY: number, minHeightAboveFloor: number, sideOffset: number, myPos: Vector3, maxCenterDist: number?): Vector3
+		local dirXZ = Vector3.zero
+		if rt.arenaCenter then
+			local toCenter = Vector3.new(rt.arenaCenter.X - avoidPos.X, 0, rt.arenaCenter.Z - avoidPos.Z)
+			if toCenter.Magnitude > 8 then
+				dirXZ = toCenter.Unit
+			end
+		end
+		if dirXZ.Magnitude < 0.5 then
+			local fromTarget = Vector3.new(myPos.X - avoidPos.X, 0, myPos.Z - avoidPos.Z)
+			if fromTarget.Magnitude > 4 then
+				dirXZ = fromTarget.Unit
+			else
+				dirXZ = Vector3.new(0.8, 0, 0.6).Unit
+			end
+		end
+		local candidate = Vector3.new(avoidPos.X + dirXZ.X * sideOffset, 0, avoidPos.Z + dirXZ.Z * sideOffset)
+		local capRadius = maxCenterDist or 106
+		if rt.arenaCenter then
+			local fromCenter = Vector3.new(candidate.X - rt.arenaCenter.X, 0, candidate.Z - rt.arenaCenter.Z)
+			if fromCenter.Magnitude > capRadius then
+				local clamped = fromCenter.Unit * capRadius
+				candidate = Vector3.new(rt.arenaCenter.X + clamped.X, 0, rt.arenaCenter.Z + clamped.Z)
+				if (candidate - Vector3.new(avoidPos.X, 0, avoidPos.Z)).Magnitude < 16 then
+					local tangent = Vector3.new(-fromCenter.Z, 0, fromCenter.X).Unit
+					candidate = Vector3.new(avoidPos.X + tangent.X * sideOffset, 0, avoidPos.Z + tangent.Z * sideOffset)
+				end
+			end
+		end
+		local safeY = math.max(groundY + minHeightAboveFloor, avoidPos.Y + 18)
+		return Vector3.new(candidate.X, safeY, candidate.Z)
+	end
+
+	local function detectActiveMapKind(target: any): string
+		if Workspace:GetAttribute("MapName") == "ShinjukuMap" or Workspace:FindFirstChild("WeeklyGojoSlabs") ~= nil then
+			return "Gojo"
+		end
+		if target and target.model then
+			local m = target.model
+			if m:GetAttribute("WeeklyGojoInfinity") ~= nil
+				or m:GetAttribute("WeeklyGojoEntering") ~= nil
+				or m:GetAttribute("WeeklyGojoRCT") ~= nil
+				or m:GetAttribute("WeeklyGojoForceBar") ~= nil
+				or string.find(string.lower(m.Name), "gojo", 1, true) ~= nil
+			then
+				return "Gojo"
+			end
+		end
+		local living = Workspace:FindFirstChild("Living")
+		if living then
+			for _, ch in ipairs(living:GetChildren()) do
+				if ch:IsA("Model") and not Players:GetPlayerFromCharacter(ch) then
+					if ch:GetAttribute("WeeklyGojoInfinity") ~= nil or string.find(string.lower(ch.Name), "gojo", 1, true) ~= nil then
+						return "Gojo"
+					end
+				end
+			end
+		end
+		local fx = Workspace:FindFirstChild("Effects")
+		if fx then
+			for _, ch in ipairs(fx:GetChildren()) do
+				if string.sub(ch.Name, 1, 10) == "WeeklyGojo" then
+					return "Gojo"
+				end
+			end
+		end
+		return "Standard"
 	end
 
 	local function isValidEnemy(model: Instance, nc: { [string]: any }): (boolean, BasePart?, Humanoid?, number, number, boolean, boolean)
@@ -5379,12 +5686,45 @@ local PVECombat = (function()
 		return (total > 0 and ready == 0), ready, total
 	end
 
-	local function handleAwaken(isBossStage: boolean)
-		if not cfg.AutoAwaken or not isBossStage then
+	local function getDomainUtility(): any
+		if rt._domUtilRef ~= nil then
+			return rt._domUtilRef
+		end
+		local rsShared = ReplicatedStorage:FindFirstChild("Shared")
+		local utilFolder = rsShared and rsShared:FindFirstChild("Utility")
+		local duInst = utilFolder and utilFolder:FindFirstChild("DomainUtility")
+		if duInst then
+			local ok, mod = pcall(GameBridge.SafeRequire, GameBridge, duInst, 0.25)
+			if ok and type(mod) == "table" then
+				rt._domUtilRef = mod
+				return mod
+			end
+		end
+		return nil
+	end
+
+	local function triggerAwakenNow(ac: any): boolean
+		local fired = false
+		if ac and type(ac.RequestAwakening) == "function" then
+			fired = true
+			task.spawn(function()
+				local ok, res = pcall(ac.RequestAwakening, ac)
+				if not ok or res ~= true then
+					pcall(GameBridge.FireClientBridge, GameBridge, "Agent", { Type = "Awaken" })
+				end
+			end)
+		else
+			fired = GameBridge:FireClientBridge("Agent", { Type = "Awaken" })
+		end
+		return fired
+	end
+
+	local function handleAwaken()
+		if not cfg.AutoAwaken then
 			return
 		end
 		local now = os.clock()
-		if (now - rt.lastAwakenTryAt) < 0.85 then
+		if (now - rt.lastAwakenTryAt) < 0.65 then
 			return
 		end
 		local ac = getCombatController("Agent/AgentController")
@@ -5404,18 +5744,8 @@ local PVECombat = (function()
 			end
 		end
 		rt.lastAwakenTryAt = now
-		local fired = false
-		if ac and type(ac.RequestAwakening) == "function" then
-			local ok, res = pcall(ac.RequestAwakening, ac)
-			if ok and res == true then
-				fired = true
-			end
-		end
-		if not fired then
-			fired = GameBridge:FireClientBridge("Agent", { Type = "Awaken" })
-		end
-		if fired then
-			rt.lastAction = "Triggered Awakening!"
+		if triggerAwakenNow(ac) then
+			rt.lastAction = "Auto Awakened (Full Bar)!"
 		end
 	end
 
@@ -5552,6 +5882,539 @@ local PVECombat = (function()
 		return false
 	end
 
+	local function isDomainSkillName(name: string?): boolean
+		if type(name) ~= "string" or name == "" then
+			return false
+		end
+		local low = string.lower(name)
+		if string.find(low, "simpledomain", 1, true) ~= nil then
+			return false
+		end
+		for _, pat in ipairs(DOMAIN_SKILL_PATTERNS) do
+			if string.find(low, pat, 1, true) ~= nil then
+				return true
+			end
+		end
+		return string.find(low, "domain", 1, true) ~= nil
+	end
+
+	local function isAbilityOnCooldown(ac: any, cc: any, abilityName: string): boolean
+		if not cc or type(cc.Check) ~= "function" then
+			return false
+		end
+		local cdName = abilityName
+		local charges = 1
+		if ac and type(ac.GetAbilityData) == "function" then
+			local okD, data = pcall(ac.GetAbilityData, ac, abilityName)
+			if okD and type(data) == "table" then
+				local hs = type(data.HotbarSettings) == "table" and data.HotbarSettings or {}
+				local ceName = hs.CECDName
+				local char = LocalPlayer and LocalPlayer.Character
+				local useCE = ceName and char and char:GetAttribute("Energy") and true or false
+				charges = useCE and (tonumber(hs.CECharges) or 1) or 1
+				cdName = (useCE and ceName) or data.CooldownName or abilityName
+			end
+		end
+		local okCd, cdRes = pcall(function()
+			return (charges > 1 and type(cc.CheckCharges) == "function") and cc:CheckCharges(cdName, charges) or cc:Check(cdName)
+		end)
+		return okCd and (cdRes == true)
+	end
+
+	local function findReadyDomainSkill(hc: any, ac: any, cc: any, agCtrl: any): (number?, string?)
+		if hc and type(hc.CurrentHotbar) == "table" then
+			for slot = 4, 1, -1 do
+				local entry = hc.CurrentHotbar[slot]
+				if type(entry) == "table" and entry.Type == "Skill" and not entry.Locked and type(entry.Name) == "string" then
+					if isDomainSkillName(entry.Name) or isDomainSkillName(entry.DisplayName) then
+						if not isAbilityOnCooldown(ac, cc, entry.Name) then
+							return slot, entry.Name
+						end
+					end
+				end
+			end
+		end
+		if agCtrl and type(agCtrl.CurrentAgent) == "string" and type(agCtrl.AgentData) == "table" then
+			local ad = agCtrl.AgentData[agCtrl.CurrentAgent]
+			if type(ad) == "table" and type(ad.AwakenSkills) == "table" and agCtrl.AwakeningActive == true then
+				for _, skName in ipairs(ad.AwakenSkills) do
+					if type(skName) == "string" and isDomainSkillName(skName) and not isAbilityOnCooldown(ac, cc, skName) then
+						return nil, skName
+					end
+				end
+			end
+		end
+		return nil, nil
+	end
+
+	local function hasSimpleDomainActive(myPos: Vector3, myChar: Model): boolean
+		if myChar:GetAttribute("SimpleDomain") == true then
+			return true
+		end
+		local fxFolder = Workspace:FindFirstChild("Effects")
+		if fxFolder then
+			for _, ch in ipairs(fxFolder:GetChildren()) do
+				local low = string.lower(ch.Name)
+				if string.find(low, "simpledomain", 1, true) ~= nil then
+					local p = getInstanceWorldPos(ch)
+					if p and (p - myPos).Magnitude <= 18 then
+						return true
+					end
+				end
+			end
+		end
+		return false
+	end
+
+	local function detectBossDomain(target: any, hrp: BasePart, now: number): any
+		local myChar = hrp.Parent
+		if not myChar or not myChar:IsA("Model") then
+			return nil
+		end
+		local inClash = (myChar:GetAttribute("Clash") == true) or (rt.domainClashActive and now < rt.domainClashEndAt)
+		if rt.domainClashActive and now >= rt.domainClashEndAt then
+			rt.domainClashActive = false
+		end
+
+		local casting = false
+		local active = false
+		local center: Vector3? = nil
+		local label = ""
+
+		local du = getDomainUtility()
+		if type(du) == "table" then
+			if type(du.CastingDomains) == "table" then
+				for casterModel, info in pairs(du.CastingDomains) do
+					if casterModel ~= myChar then
+						casting = true
+						local cr = (typeof(casterModel) == "Instance" and casterModel:IsA("Model")) and (casterModel:FindFirstChild("HumanoidRootPart") or casterModel.PrimaryPart)
+						if cr and cr:IsA("BasePart") then
+							center = cr.Position
+						elseif type(info) == "table" and typeof(info.Position) == "Vector3" then
+							center = info.Position
+						end
+						label = (typeof(casterModel) == "Instance" and casterModel.Name) or "BossCast"
+						break
+					end
+				end
+			end
+			if type(du.ActiveDomains) == "table" then
+				local lpName = LocalPlayer and string.lower(LocalPlayer.Name) or ""
+				local mcName = string.lower(myChar.Name)
+				for key, pos in pairs(du.ActiveDomains) do
+					if typeof(pos) == "Vector3" then
+						local lowKey = string.lower(tostring(key))
+						local isMine = (mcName ~= "" and string.find(lowKey, mcName, 1, true) ~= nil)
+							or (lpName ~= "" and string.find(lowKey, lpName, 1, true) ~= nil)
+						if not isMine then
+							active = true
+							center = pos
+							label = tostring(key)
+							break
+						end
+					end
+				end
+			end
+		end
+
+		local function inspectNpcForDomain(m: Instance?)
+			if not m or not m:IsA("Model") or m == myChar or Players:GetPlayerFromCharacter(m) then
+				return
+			end
+			local mRoot = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart
+			local mPos = (mRoot and mRoot:IsA("BasePart")) and mRoot.Position or nil
+			if m:GetAttribute("Clash") == true or m:GetAttribute("WeeklySukunaOverlap") == true then
+				inClash = true
+				center = center or mPos
+			end
+			if m:GetAttribute("DomainCasting") == true
+				or m:GetAttribute("CastingDomain") == true
+				or (m:GetAttribute("WeeklyDaburaSign") ~= nil and m:GetAttribute("WeeklyDaburaSign") ~= false)
+			then
+				casting = true
+				center = center or mPos
+				if label == "" then
+					label = m.Name .. " Cast"
+				end
+			end
+			if m:GetAttribute("WeeklySukunaShrine") ~= nil and m:GetAttribute("WeeklySukunaShrine") ~= false then
+				casting = true
+				active = true
+				center = center or mPos
+				if label == "" then
+					label = m.Name .. " Shrine"
+				end
+			end
+			if m:GetAttribute("InDomain") ~= nil or m:GetAttribute("Domain") ~= nil then
+				active = true
+				center = center or mPos
+				if label == "" then
+					label = m.Name
+				end
+			end
+			local mHum = m:FindFirstChildOfClass("Humanoid")
+			local anim = mHum and mHum:FindFirstChildOfClass("Animator")
+			if anim then
+				local okTr, tracks = pcall(anim.GetPlayingAnimationTracks, anim)
+				if okTr and type(tracks) == "table" then
+					for _, tr in ipairs(tracks) do
+						local tLow = string.lower(tr.Name or "")
+						local aId = (tr.Animation and string.lower(tr.Animation.AnimationId or "")) or ""
+						if string.find(tLow, "domain", 1, true) ~= nil
+							or string.find(tLow, "malevolentshrine", 1, true) ~= nil
+							or string.find(tLow, "shrinesign", 1, true) ~= nil
+							or string.find(tLow, "unlimitedvoid", 1, true) ~= nil
+							or string.find(aId, "domain", 1, true) ~= nil
+						then
+							casting = true
+							center = center or mPos
+							label = tr.Name ~= "" and tr.Name or (m.Name .. " DomainCast")
+							break
+						end
+					end
+				end
+			end
+		end
+
+		if target and target.model then
+			inspectNpcForDomain(target.model)
+		end
+		local living = Workspace:FindFirstChild("Living")
+		if living then
+			for _, ch in ipairs(living:GetChildren()) do
+				if not target or ch ~= target.model then
+					inspectNpcForDomain(ch)
+				end
+			end
+		end
+
+		if myChar:GetAttribute("InDomain") ~= nil then
+			active = true
+			if not center and target and target.root then
+				center = target.root.Position
+			end
+		end
+
+		local fxFolder = Workspace:FindFirstChild("Effects")
+		if fxFolder then
+			for _, ch in ipairs(fxFolder:GetChildren()) do
+				local low = string.lower(ch.Name)
+				if string.find(low, "simpledomain", 1, true) == nil
+					and (string.find(low, "domain", 1, true) ~= nil
+						or string.find(low, "unlimitedvoid", 1, true) ~= nil
+						or string.find(low, "malevolentshrine", 1, true) ~= nil
+						or string.find(low, "shrine", 1, true) ~= nil)
+				then
+					local fxPos = getInstanceWorldPos(ch)
+					if fxPos and (fxPos - hrp.Position).Magnitude <= 185 then
+						if not active and not casting then
+							casting = true
+							center = fxPos
+							label = ch.Name
+						end
+					end
+				end
+			end
+		end
+
+		if not inClash and not casting and not active then
+			return nil
+		end
+		return {
+			inClash = inClash,
+			casting = casting,
+			active = active,
+			center = center or (target and target.root and target.root.Position) or hrp.Position,
+			label = (label ~= "" and label) or "Boss Domain",
+		}
+	end
+
+	local function groundWithinClashRange(domCenter: Vector3, hrp: BasePart, groundY: number): CFrame
+		local myFlat = Vector3.new(hrp.Position.X - domCenter.X, 0, hrp.Position.Z - domCenter.Z)
+		local gPos: Vector3
+		if myFlat.Magnitude > 24 then
+			local dir = myFlat.Magnitude > 0.2 and myFlat.Unit or Vector3.new(1, 0, 0)
+			gPos = Vector3.new(domCenter.X + dir.X * 16, groundY + 2.4, domCenter.Z + dir.Z * 16)
+		else
+			gPos = Vector3.new(hrp.Position.X, groundY + 2.4, hrp.Position.Z)
+		end
+		local aimPos = Vector3.new(domCenter.X, gPos.Y, domCenter.Z)
+		return (aimPos - gPos).Magnitude > 0.2 and CFrame.lookAt(gPos, aimPos) or CFrame.new(gPos)
+	end
+
+	local function handleBossDomainCancel(dom: any, target: any, hrp: BasePart, groundY: number, now: number): boolean
+		local myChar = hrp.Parent
+		if not dom or not myChar or not myChar:IsA("Model") then
+			return false
+		end
+		local agCtrl = getCombatController("Agent/AgentController")
+		local hc = getCombatController("Hotbar/HotbarController")
+		local ac = getCombatController("Ability/AbilityController")
+		local cc = getCombatController("Cooldown/CooldownController")
+
+		local awPct = (agCtrl and tonumber(agCtrl.AwakeningProgress)) or rt.awakeningPct or 0
+		local awAct = (agCtrl and agCtrl.AwakeningActive == true) or rt.awakeningActive
+		local faceCenter = (target and target.root and target.root.Position) or dom.center
+
+		-- 1) Active Domain Clash -> Stay aggressive on target inside clash
+		if dom.inClash then
+			if target and not target.isBurrowed then
+				local tPos = target.root.Position
+				local flatLook = Vector3.new(target.root.CFrame.LookVector.X, 0, target.root.CFrame.LookVector.Z)
+				flatLook = flatLook.Magnitude > 0.05 and flatLook.Unit or Vector3.new(0, 0, -1)
+				local destPos = tPos - flatLook * FARM_DISTANCE
+				destPos = Vector3.new(destPos.X, math.max(destPos.Y, groundY + 2.5), destPos.Z)
+				teleportZeroVel(hrp, CFrame.lookAt(destPos, Vector3.new(tPos.X, destPos.Y, tPos.Z)), false)
+				handleSkillsAndGear()
+				if (now - rt.lastSkillTryAt) >= 0.16 then
+					setM1State(true, false)
+				end
+			end
+			rt.domainStatusLabel = "Domain Clash Active!"
+			rt.modeLabel = "Domain Clash (" .. dom.label .. ")"
+			return true
+		end
+
+		-- 2) Full Domain Counter-Cast: Ground strictly INSIDE Clash.Range (39 studs) then Awaken & Cast Domain!
+		local inDomAttr = myChar:GetAttribute("InDomain")
+		if inDomAttr == nil then
+			if awPct >= 100 and not awAct and (now - rt.lastAwakenTryAt) >= 0.65 then
+				rt.lastAwakenTryAt = now
+				if rt.m1Active then
+					setM1State(false)
+				end
+				teleportZeroVel(hrp, groundWithinClashRange(faceCenter, hrp, groundY), false)
+				triggerAwakenNow(agCtrl)
+				rt.domainStatusLabel = "Awakening -> Clash Domain"
+				rt.modeLabel = "Cancel Domain (Awakening)"
+				rt.lastAction = "Awaken for Domain Clash!"
+				return true
+			end
+
+			local domSlot, domSkill = findReadyDomainSkill(hc, ac, cc, agCtrl)
+			if domSkill and (now - rt.lastDomainTryAt) >= 0.75 then
+				rt.lastDomainTryAt = now
+				if rt.m1Active then
+					setM1State(false)
+				end
+				teleportZeroVel(hrp, groundWithinClashRange(faceCenter, hrp, groundY), false)
+
+				local fired = false
+				if domSlot and hc and type(hc.ActivateSlot) == "function" then
+					local okS = pcall(hc.ActivateSlot, hc, domSlot, "Start")
+					if okS then
+						fired = true
+					end
+				elseif ac and type(ac.ActivateAbility) == "function" then
+					local okA = pcall(ac.ActivateAbility, ac, domSkill)
+					if okA then
+						fired = true
+					end
+				end
+				if fired then
+					rt.domainStatusLabel = "Counter Domain: " .. domSkill
+					rt.modeLabel = "Domain Counter (" .. domSkill .. ")"
+					rt.lastAction = "Domain Clash -> " .. domSkill
+					return true
+				end
+			end
+		end
+
+		-- 3) Boss is winding up Domain Cast / Sign -> Pre-pop SimpleDomain (10%) & Rush Stuns/Skills + M1!
+		if dom.casting and not dom.active and target and not target.isBurrowed then
+			if awPct >= 10 and not hasSimpleDomainActive(hrp.Position, myChar) and (now - rt.lastSimpleDomAt) >= 1.8 and ac and type(ac.ActivateAbility) == "function" then
+				if not isAbilityOnCooldown(ac, cc, "SimpleDomain") then
+					rt.lastSimpleDomAt = now
+					pcall(ac.ActivateAbility, ac, "SimpleDomain")
+					rt.lastAction = "SimpleDomain Pre-Cast Shield!"
+				end
+			end
+			local tPos = target.root.Position
+			local flatLook = Vector3.new(target.root.CFrame.LookVector.X, 0, target.root.CFrame.LookVector.Z)
+			flatLook = flatLook.Magnitude > 0.05 and flatLook.Unit or Vector3.new(0, 0, -1)
+			local destPos = tPos - flatLook * FARM_DISTANCE
+			destPos = Vector3.new(destPos.X, math.max(destPos.Y, groundY + 2.5), destPos.Z)
+			teleportZeroVel(hrp, CFrame.lookAt(destPos, Vector3.new(tPos.X, destPos.Y, tPos.Z)), false)
+			handleSkillsAndGear()
+			if (now - rt.lastSkillTryAt) >= 0.16 then
+				setM1State(true, false)
+			end
+			rt.domainStatusLabel = "Interrupting Boss Domain Cast"
+			rt.modeLabel = "Interrupting Domain Cast!"
+			return true
+		end
+
+		-- 4) Boss Domain is already active: deploy SimpleDomain if available, else escape outside Domain radius!
+		local sdOn = hasSimpleDomainActive(hrp.Position, myChar)
+		if not sdOn and awPct >= 10 and (now - rt.lastSimpleDomAt) >= 1.8 and ac and type(ac.ActivateAbility) == "function" then
+			if not isAbilityOnCooldown(ac, cc, "SimpleDomain") then
+				rt.lastSimpleDomAt = now
+				local okSD = pcall(ac.ActivateAbility, ac, "SimpleDomain")
+				if okSD then
+					sdOn = true
+					rt.lastAction = "Activated SimpleDomain counter!"
+				end
+			end
+		end
+		if sdOn then
+			rt.domainStatusLabel = "SimpleDomain Active (+15% DMG)"
+			return false
+		end
+
+		local dCenter = dom.center
+		if (hrp.Position - dCenter).Magnitude < (DOMAIN_SAFE_DIST - 6) then
+			if rt.m1Active then
+				setM1State(false)
+			end
+			local outXZ = Vector3.new(hrp.Position.X - dCenter.X, 0, hrp.Position.Z - dCenter.Z)
+			if outXZ.Magnitude < 2 and rt.arenaCenter then
+				outXZ = Vector3.new(rt.arenaCenter.X - dCenter.X, 0, rt.arenaCenter.Z - dCenter.Z)
+			end
+			if outXZ.Magnitude < 2 then
+				outXZ = Vector3.new(1, 0, 0)
+			else
+				outXZ = outXZ.Unit
+			end
+			local escapePos = Vector3.new(dCenter.X + outXZ.X * DOMAIN_SAFE_DIST, groundY + 38, dCenter.Z + outXZ.Z * DOMAIN_SAFE_DIST)
+			teleportZeroVel(hrp, CFrame.lookAt(escapePos, Vector3.new(dCenter.X, escapePos.Y, dCenter.Z)), true)
+			rt.domainStatusLabel = "Escaping Boss Domain"
+			rt.modeLabel = "Escaping Boss Domain!"
+			return true
+		end
+		return false
+	end
+
+	local function scanGojoHazards(myPos: Vector3, groundY: number, bossPos: Vector3?, now: number): any
+		if rt.activeMapKind ~= "Gojo" then
+			rt.cachedGojoHazard = nil
+			return nil
+		end
+		if (now - rt.lastFxScanAt) < 0.08 then
+			return rt.cachedGojoHazard
+		end
+		rt.lastFxScanAt = now
+
+		local fxFolder = Workspace:FindFirstChild("Effects")
+		local slabsFolder = Workspace:FindFirstChild("WeeklyGojoSlabs")
+		local hasPurpleNuke = false
+		local purplePos: Vector3? = nil
+		local coverPos: Vector3? = nil
+		local coverDist = math.huge
+		local dangerPos: Vector3? = nil
+		local dangerSide = 28
+		local dangerReason = ""
+
+		if fxFolder then
+			for _, ch in ipairs(fxFolder:GetChildren()) do
+				local n = ch.Name
+				if string.find(n, "WeeklyGojoPurple", 1, true) ~= nil and string.find(n, "Lane", 1, true) == nil and string.find(n, "Bouncing", 1, true) == nil then
+					hasPurpleNuke = true
+					purplePos = getInstanceWorldPos(ch) or purplePos
+				elseif n == "WeeklyGojoCoverShade" then
+					local beam = ch:FindFirstChildWhichIsA("Beam", true)
+					local isBadCrimson = false
+					if beam and beam.Color then
+						local kps = beam.Color.Keypoints
+						if kps and #kps > 0 then
+							local c = kps[1].Value
+							if c.R > 0.72 and c.G < 0.35 and c.B < 0.35 then
+								isBadCrimson = true
+							end
+						end
+					end
+					if not isBadCrimson then
+						local sp = getInstanceWorldPos(ch)
+						if sp then
+							local d = (sp - myPos).Magnitude
+							if d < coverDist then
+								coverDist = d
+								coverPos = sp
+							end
+						end
+					end
+				elseif not dangerPos and (string.find(n, "WeeklyGojoCrush", 1, true) ~= nil or string.find(n, "WeeklyGojoBlueMine", 1, true) ~= nil) then
+					local hp = getInstanceWorldPos(ch)
+					if hp and (hp - myPos).Magnitude <= 19 then
+						dangerPos = hp
+						dangerSide = 28
+						dangerReason = (string.find(n, "Crush", 1, true) ~= nil) and "Dodging Infinity Crush" or "Dodging Blue Mine"
+					end
+				elseif not dangerPos and (string.find(n, "WeeklyGojoPurpleLane", 1, true) ~= nil or string.find(n, "WeeklyGojoBouncingPurple", 1, true) ~= nil or string.find(n, "WeeklyGojoDebrisBall", 1, true) ~= nil) then
+					local lp = getInstanceWorldPos(ch)
+					if lp and (lp - myPos).Magnitude <= 22 then
+						dangerPos = lp
+						dangerSide = 30
+						dangerReason = "Dodging Purple Projectiles"
+					end
+				elseif not dangerPos and string.find(n, "WeeklyBossWeeklyGojo", 1, true) ~= nil then
+					local sp = getInstanceWorldPos(ch)
+					if sp and (sp - myPos).Magnitude <= 34 then
+						dangerPos = sp
+						dangerSide = 36
+						dangerReason = "Dodging Giant Slab!"
+					end
+				end
+			end
+		end
+
+		if (hasPurpleNuke or coverPos ~= nil) and not coverPos and slabsFolder then
+			local refPurple = purplePos or bossPos or myPos
+			for _, slab in ipairs(slabsFolder:GetChildren()) do
+				local glow = slab:FindFirstChild("WeeklyGojoCoverGlow")
+				local safeGlow = true
+				if glow and glow:IsA("Highlight") and glow.FillColor.R >= 0.7 then
+					safeGlow = false
+				end
+				if safeGlow then
+					local sp = getInstanceWorldPos(slab)
+					if sp then
+						local away = Vector3.new(sp.X - refPurple.X, 0, sp.Z - refPurple.Z)
+						away = away.Magnitude > 0.5 and away.Unit or Vector3.new(0, 0, 1)
+						local hideSpot = sp + away * 9
+						local d = (hideSpot - myPos).Magnitude
+						if d < coverDist then
+							coverDist = d
+							coverPos = hideSpot
+						end
+					end
+				end
+			end
+		end
+
+		if hasPurpleNuke or coverPos ~= nil then
+			if coverPos then
+				rt.cachedGojoHazard = {
+					isLethalNuke = true,
+					useCover = true,
+					pos = Vector3.new(coverPos.X, groundY + 2.5, coverPos.Z),
+					reason = "Hiding Behind Cover (Unlimited Purple)",
+				}
+			else
+				local awayFrom = purplePos or bossPos or myPos
+				rt.cachedGojoHazard = {
+					isLethalNuke = true,
+					useCover = false,
+					pos = computeSafeEvadePos(awayFrom, groundY, 46, DOMAIN_SAFE_DIST, myPos, 130),
+					reason = "Escaping Unlimited Purple Nuke",
+				}
+			end
+			return rt.cachedGojoHazard
+		end
+
+		if dangerPos then
+			rt.cachedGojoHazard = {
+				isLethalNuke = false,
+				useCover = false,
+				pos = computeSafeEvadePos(dangerPos, groundY, 36, dangerSide, myPos),
+				reason = dangerReason,
+			}
+			return rt.cachedGojoHazard
+		end
+
+		rt.cachedGojoHazard = nil
+		return nil
+	end
+
 	local function stepCombat()
 		if rt.destroyed or GameBridge:IsUiBuildMode() then
 			return
@@ -5646,10 +6509,83 @@ local PVECombat = (function()
 
 		local anchorPos = (target and target.root.Position) or (cfg.AutoFarm and rt.lastAnchorPos) or hrp.Position
 		local groundY = sampleArenaGroundY(anchorPos, char, target and target.model or nil)
+		rt.activeMapKind = detectActiveMapKind(target)
+
+		if cfg.AutoFarm then
+			enforceEnemyNoCollide(target and target.model or nil, now)
+			pcall(hum.SetStateEnabled, hum, Enum.HumanoidStateType.Climbing, false)
+			if hum:GetState() == Enum.HumanoidStateType.Climbing then
+				rt.bossClimbBreakUntil = math.max(rt.bossClimbBreakUntil, now + 0.55)
+				rt.lastAction = "Anti-Climb Breakaway!"
+			end
+		else
+			pcall(hum.SetStateEnabled, hum, Enum.HumanoidStateType.Climbing, true)
+		end
+
+		handleAwaken()
+
+		local gojoHazard = cfg.AutoFarm and scanGojoHazards(hrp.Position, groundY, target and target.root.Position or nil, now) or nil
+		local bossDomain = cfg.AutoFarm and detectBossDomain(target, hrp, now) or nil
+		if not bossDomain then
+			rt.domainStatusLabel = "Clear"
+		end
+
+		if gojoHazard and gojoHazard.isLethalNuke and (not bossDomain or not bossDomain.inClash) then
+			if rt.m1Active then
+				setM1State(false)
+			end
+			local lookTarget = Vector3.new(anchorPos.X + 0.01, gojoHazard.pos.Y, anchorPos.Z + 1)
+			teleportZeroVel(hrp, CFrame.lookAt(gojoHazard.pos, lookTarget), not gojoHazard.useCover)
+			rt.modeLabel = gojoHazard.reason
+			return
+		end
+
+		if bossDomain and handleBossDomainCancel(bossDomain, target, hrp, groundY, now) then
+			return
+		end
+
+		if cfg.AutoFarm then
+			local climbDetected = false
+			if target and not target.isBurrowed then
+				local tPos = target.root.Position
+				local horizDist = Vector3.new(hrp.Position.X - tPos.X, 0, hrp.Position.Z - tPos.Z).Magnitude
+				local dy = hrp.Position.Y - tPos.Y
+				if horizDist < 8.0 and dy <= -2.5 then
+					climbDetected = true
+				end
+			end
+			if not climbDetected then
+				local living = Workspace:FindFirstChild("Living")
+				if living then
+					for _, ch in ipairs(living:GetChildren()) do
+						if ch:IsA("Model") and ch ~= char and not Players:GetPlayerFromCharacter(ch) then
+							local er = ch:FindFirstChild("HumanoidRootPart") or ch.PrimaryPart
+							if er and er:IsA("BasePart") then
+								local eh = Vector3.new(hrp.Position.X - er.Position.X, 0, hrp.Position.Z - er.Position.Z).Magnitude
+								local edy = hrp.Position.Y - er.Position.Y
+								if eh < 7.5 and edy <= -2.5 then
+									climbDetected = true
+									break
+								end
+							end
+						end
+					end
+				end
+			end
+			if climbDetected then
+				rt.bossClimbBreakUntil = math.max(rt.bossClimbBreakUntil, now + 0.6)
+				rt.lastAction = "Anti-Climb Breakaway!"
+			end
+		end
+
+		local gojoEntering = (rt.activeMapKind == "Gojo" and target and target.model:GetAttribute("WeeklyGojoEntering") == true)
+		local gojoRctRaw = (rt.activeMapKind == "Gojo" and target) and target.model:GetAttribute("WeeklyGojoRCT") or nil
+		local gojoRctActive = (gojoRctRaw ~= nil and gojoRctRaw ~= false)
 
 		local stayStunAir = cfg.AutoFarm and (now < rt.stunEvadeUntil)
+		local climbBreak = cfg.AutoFarm and (now < rt.bossClimbBreakUntil)
 		local weaveTriggered = false
-		if cfg.AutoFarm and target and not target.isBurrowed and allCd then
+		if cfg.AutoFarm and target and not target.isBurrowed and allCd and not gojoRctActive then
 			if rt.inAirWeave then
 				if now < rt.airWeaveUntil then
 					weaveTriggered = true
@@ -5663,22 +6599,40 @@ local PVECombat = (function()
 				weaveTriggered = true
 				rt.lastAction = "Post-M1/CD Air Weave"
 			end
-		elseif not allCd or not cfg.AutoFarm then
+		elseif not allCd or not cfg.AutoFarm or gojoRctActive then
 			rt.inAirWeave = false
 		end
 
-		if manualEvading or rt.inLowHpRetreat or stayStunAir or weaveTriggered then
+		if manualEvading or rt.inLowHpRetreat or climbBreak or (gojoHazard and not gojoHazard.isLethalNuke) or stayStunAir or weaveTriggered or gojoEntering then
 			if rt.m1Active then
 				setM1State(false)
 			end
-			local bonusY = rt.inLowHpRetreat and LOW_HP_HOVER_HEIGHT or AIR_EVADE_HEIGHT
-			local hoverPos = Vector3.new(anchorPos.X, groundY + bonusY, anchorPos.Z)
+			local bonusY = (rt.inLowHpRetreat or climbBreak) and math.max(LOW_HP_HOVER_HEIGHT, 38) or AIR_EVADE_HEIGHT
+			local hoverPos: Vector3
+			if gojoHazard and not manualEvading and not rt.inLowHpRetreat and not climbBreak then
+				hoverPos = gojoHazard.pos
+			else
+				hoverPos = computeSafeEvadePos(anchorPos, groundY, bonusY, climbBreak and 34 or EVADE_SIDE_OFFSET, hrp.Position)
+			end
+			if target and not target.isBurrowed then
+				local tPos = target.root.Position
+				local gapXZ = Vector3.new(hoverPos.X - tPos.X, 0, hoverPos.Z - tPos.Z).Magnitude
+				if gapXZ < 14 and math.abs(hoverPos.Y - tPos.Y) < 18 then
+					hoverPos = computeSafeEvadePos(tPos, groundY, bonusY + 6, 34, hrp.Position)
+				end
+			end
 			local lookTarget = Vector3.new(anchorPos.X + 0.01, hoverPos.Y, anchorPos.Z + 1)
 			teleportZeroVel(hrp, CFrame.lookAt(hoverPos, lookTarget), true)
 			if manualEvading then
 				rt.modeLabel = "Manual Air Evade"
+			elseif climbBreak then
+				rt.modeLabel = "Anti-Climb Evade Break"
 			elseif rt.inLowHpRetreat then
 				rt.modeLabel = string.format("Low-HP Regen (%.0f%% -> %d%%)", hpPct, LOW_HP_RESUME_PCT)
+			elseif gojoEntering then
+				rt.modeLabel = "Gojo Phase Transition (Safe)"
+			elseif gojoHazard then
+				rt.modeLabel = gojoHazard.reason
 			elseif stayStunAir then
 				rt.modeLabel = "Stun Escape (" .. (rt.lastStunLabel ~= "" and rt.lastStunLabel or "Stun") .. ")"
 			else
@@ -5686,9 +6640,6 @@ local PVECombat = (function()
 			end
 			return
 		end
-
-		local isBossStage = (PVERun:IsBossWave() == true) or rt.bossAliveNow
-		handleAwaken(isBossStage)
 
 		if not cfg.AutoFarm or not target then
 			if rt.m1Active then
@@ -5700,7 +6651,7 @@ local PVECombat = (function()
 			if cfg.AutoFarm and not target then
 				rt.modeLabel = "Waiting for Enemies"
 			else
-				rt.modeLabel = cfg.AutoAwaken and "Standby (Boss Awaken Ready)" or "Standby"
+				rt.modeLabel = cfg.AutoAwaken and "Standby (Auto Awaken Ready)" or "Standby"
 			end
 			return
 		end
@@ -5709,7 +6660,7 @@ local PVECombat = (function()
 			if rt.m1Active then
 				setM1State(false)
 			end
-			local safeAbove = Vector3.new(target.root.Position.X, groundY + 14, target.root.Position.Z)
+			local safeAbove = computeSafeEvadePos(target.root.Position, groundY, 16, 16, hrp.Position)
 			teleportZeroVel(hrp, CFrame.new(safeAbove), true)
 			rt.modeLabel = "Waiting Burrowed Enemy"
 			return
@@ -5750,7 +6701,13 @@ local PVECombat = (function()
 				setM1State(true, hum.FloorMaterial == Enum.Material.Air)
 			end
 		end
-		rt.modeLabel = target.isBoss and "Fighting Boss" or "Farming Mobs"
+		if gojoRctActive then
+			rt.modeLabel = "Breaking Gojo RCT!"
+		elseif rt.activeMapKind == "Gojo" and target.isBoss then
+			rt.modeLabel = "Fighting Boss (Gojo Map)"
+		else
+			rt.modeLabel = target.isBoss and "Fighting Boss" or "Farming Mobs"
+		end
 	end
 
 	local function isDeltaXMobile(): boolean
@@ -5951,7 +6908,7 @@ local PVECombat = (function()
 						rt.activeStates[pkt.name] = os.clock()
 						if stunMap[pkt.name] then
 							rt.lastStunLabel = pkt.name
-							if cfg.AirEvadeStun then
+							if cfg.AutoFarm then
 								rt.stunEvadeUntil = math.max(rt.stunEvadeUntil, os.clock() + 0.95)
 							end
 						end
@@ -5978,6 +6935,50 @@ local PVECombat = (function()
 			end
 		end
 
+		local skNet = GameBridge:GetNetwork("SkillsPacket")
+		if type(skNet) == "table" then
+			if type(skNet.DomainClash) == "table" and type(skNet.DomainClash.listen) == "function" then
+				pcall(function()
+					skNet.DomainClash.listen(function()
+						if not rt.destroyed then
+							rt.domainClashActive = true
+							rt.domainClashEndAt = os.clock() + 12
+						end
+					end)
+				end)
+			end
+			if type(skNet.DomainCollisionUpdate) == "table" and type(skNet.DomainCollisionUpdate.listen) == "function" then
+				pcall(function()
+					skNet.DomainCollisionUpdate.listen(function()
+						if not rt.destroyed then
+							rt.domainClashActive = true
+							rt.domainClashEndAt = os.clock() + 10
+						end
+					end)
+				end)
+			end
+			if type(skNet.DomainClashHUD) == "table" and type(skNet.DomainClashHUD.listen) == "function" then
+				pcall(function()
+					skNet.DomainClashHUD.listen(function()
+						if not rt.destroyed then
+							rt.domainClashActive = true
+							rt.domainClashEndAt = os.clock() + 12
+						end
+					end)
+				end)
+			end
+			if type(skNet.DomainClashHUDCleanup) == "table" and type(skNet.DomainClashHUDCleanup.listen) == "function" then
+				pcall(function()
+					skNet.DomainClashHUDCleanup.listen(function()
+						if not rt.destroyed then
+							rt.domainClashActive = false
+							rt.domainClashEndAt = 0
+						end
+					end)
+				end)
+			end
+		end
+
 		local agBridge = GameBridge:GetClientBridge("Agent")
 		if agBridge and type(agBridge.Connect) == "function" then
 			pcall(function()
@@ -5987,7 +6988,7 @@ local PVECombat = (function()
 					end
 					if pkt.Type == "Awakened" then
 						rt.awakeningActive = true
-					elseif pkt.Type == "AwakenEnd" or pkt.Type == "Reset" then
+					elseif pkt.Type == "AwakenEnd" or pkt.Type == "Unawaken" or pkt.Type == "Reset" then
 						rt.awakeningActive = false
 					end
 				end)
@@ -6001,8 +7002,14 @@ local PVECombat = (function()
 				rt.inLowHpRetreat = false
 				rt.inAirWeave = false
 				rt.stunEvadeUntil = 0
+				rt.bossClimbBreakUntil = 0
+				rt.domainClashActive = false
+				rt.domainClashEndAt = 0
+				rt.cachedGojoHazard = nil
 				rt.awakeningActive = false
 				rt.lastGroundY = nil
+				rt.stableFloorY = nil
+				rt.arenaCenter = nil
 				rt.chargeObj = nil
 				if isDeltaXMobile() then
 					task.delay(0.15, function() enforceMobileCamUnlock(true) end)
@@ -6024,6 +7031,20 @@ local PVECombat = (function()
 				stepCombat()
 			end)
 		end
+
+		if not rt.stepConn then
+			rt.stepConn = RunService.Stepped:Connect(function()
+				if rt.destroyed or not cfg.AutoFarm then
+					return
+				end
+				enforceEnemyNoCollide(nil, nil)
+				local char = LocalPlayer and LocalPlayer.Character
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				if hum then
+					pcall(hum.SetStateEnabled, hum, Enum.HumanoidStateType.Climbing, false)
+				end
+			end)
+		end
 	end
 
 	function CombatMod:SetNotifyCallback(cb: (string, string, Color3?, number?) -> ())
@@ -6043,11 +7064,17 @@ local PVECombat = (function()
 			rt.inAirWeave = false
 			rt.stunEvadeUntil = 0
 			rt.manualEvadeUntil = 0
+			rt.bossClimbBreakUntil = 0
+			rt.cachedGojoHazard = nil
 			if rt.m1Active then
 				setM1State(false)
 			end
 			if rt.lastHoverActive then
 				destroyHoverStabilizer()
+			end
+			local _, _, hum = GameBridge:GetCharacterParts()
+			if hum then
+				pcall(hum.SetStateEnabled, hum, Enum.HumanoidStateType.Climbing, true)
 			end
 		end
 	end
@@ -6065,10 +7092,9 @@ local PVECombat = (function()
 		local ac = getCombatController("Agent/AgentController")
 		local awPct = (ac and tonumber(ac.AwakeningProgress)) or rt.awakeningPct or 0
 		local awAct = (ac and ac.AwakeningActive == true) or rt.awakeningActive
-		local isBossStage = (PVERun:IsBossWave() == true) or rt.bossAliveNow
 		local awStr = awAct
 			and "ACTIVE"
-			or ((cfg.AutoAwaken and awPct >= 100 and not isBossStage) and "100% (Wait Boss)" or string.format("%d%%", math.round(awPct)))
+			or ((cfg.AutoAwaken and awPct >= 100) and "100% (Activating)" or string.format("%d%%", math.round(awPct)))
 		local skStr = rt.totalSkillsCount > 0 and string.format("%d/%d Ready", rt.readySkillsCount, rt.totalSkillsCount) or "Unbound"
 		local dec = PVERun:GetRunDecision()
 		local snap = PVERun:GetRunSnapshot()
@@ -6076,14 +7102,16 @@ local PVECombat = (function()
 			or (snap and tostring(snap.lifecycle or "Active"))
 			or "No Run"
 		return string.format(
-			"State: %s | Run: %s | HP: %s | Awaken: %s\nTarget (Nearest): %s (%s) | Skills: %s\nSmart Farm: M1 + Skills + Gear + Drops + Regen (<%d%% -> %d%%) + Stun/CD Evade | Last: %s",
+			"State: %s | Map: %s | Run: %s | HP: %s | Awaken: %s\nTarget (Nearest): %s (%s) | Skills: %s | Domain: %s\nSmart Farm: M1 + Skills + Gear + Anti-Climb + Regen (<%d%% -> %d%%) | Last: %s",
 			rt.modeLabel,
+			rt.activeMapKind,
 			runStr,
 			hpStr,
 			awStr,
 			rt.targetName,
 			rt.targetHpText,
 			skStr,
+			rt.domainStatusLabel,
 			LOW_HP_RETREAT_PCT,
 			LOW_HP_RESUME_PCT,
 			rt.lastAction
@@ -6104,6 +7132,14 @@ local PVECombat = (function()
 		if rt.hbConn then
 			rt.hbConn:Disconnect()
 			rt.hbConn = nil
+		end
+		if rt.stepConn then
+			rt.stepConn:Disconnect()
+			rt.stepConn = nil
+		end
+		local _, _, hum = GameBridge:GetCharacterParts()
+		if hum then
+			pcall(hum.SetStateEnabled, hum, Enum.HumanoidStateType.Climbing, true)
 		end
 		if rt.charConn then
 			rt.charConn:Disconnect()
@@ -6455,11 +7491,11 @@ buildTabSafe(tabCombat, "Combat & Farm", function(Tab)
 		AccentColor = COLOR_WARN,
 	})
 
-	Tab:CreateSection("Auto Farm & Boss Awaken")
+	Tab:CreateSection("Auto Farm & Continuous Awaken")
 
 	uiControls.AutoFarm = Tab:CreateToggle({
-		Name = "Auto Farm (Mobs & Bosses)",
-		Description = "Nearest target + auto M1/Skills/Gear/Drops + Low-HP Regen & Stun/CD Air-Evade",
+		Name = "Auto Farm (Map-Aware Mobs & Bosses)",
+		Description = "All Bosses: Anti-Climb + Anti-Domain Clash/SimpleDomain + Map-aware Gojo hazard dodge",
 		CurrentValue = featureStates.AutoFarm,
 		Callback = function(on: boolean)
 			if _isResetting then return end
@@ -6472,8 +7508,8 @@ buildTabSafe(tabCombat, "Combat & Farm", function(Tab)
 	})
 
 	uiControls.AutoAwaken = Tab:CreateToggle({
-		Name = "Auto Awaken (Boss Only)",
-		Description = "Holds 100% Awakening on mob waves; activates automatically on Boss wave / Boss",
+		Name = "Auto Awaken (Continuous Full Bar)",
+		Description = "Activates Awakening continuously whenever gauge hits 100% (All waves & Bosses)",
 		CurrentValue = featureStates.AutoAwaken,
 		Callback = function(on: boolean)
 			if _isResetting then return end
@@ -6627,24 +7663,24 @@ local function preloadAndHydrateAsync()
 
 	pcall(function()
 		local ReplicatedStorage = game:GetService("ReplicatedStorage")
-		local pkgs = ReplicatedStorage:FindFirstChild("Packages") or ReplicatedStorage:WaitForChild("Packages", 0.5)
-		local bnInst = pkgs and (pkgs:FindFirstChild("BridgeNet") or pkgs:WaitForChild("BridgeNet", 0.4))
+		local pkgs = ReplicatedStorage:FindFirstChild("Packages") or ReplicatedStorage:WaitForChild("Packages", 1.0)
+		local bnInst = pkgs and (pkgs:FindFirstChild("BridgeNet") or pkgs:WaitForChild("BridgeNet", 0.8))
 		if bnInst then
-			GameBridge:SafeRequireTimed(bnInst, 0.4)
+			GameBridge:SafeRequireTimed(bnInst, 1.2)
 		end
 		GameBridge:InitPlayerDataSync()
 	end)
 
-	local netNames = { "PVERun", "Inputs", "StatePacket", "GeneralPacket" }
+	local netNames = { "PVERun", "Inputs", "StatePacket", "GeneralPacket", "SkillsPacket" }
 	for _, netName in ipairs(netNames) do
 		if not monitorActive then
 			return
 		end
 		pcall(function()
-			GameBridge:GetNetwork(netName, true, 0.4)
+			GameBridge:GetNetwork(netName, true, 1.2)
 		end)
 	end
-	pcall(function() GameBridge:TryRequireControllerTimed("Agent/AgentController", false, 0.35) end)
+	pcall(function() GameBridge:TryRequireControllerTimed("Agent/AgentController", false, 0.8) end)
 	pcall(function() PVERun:BindListeners() end)
 	pcall(function() PVECombat:BindListeners() end)
 
@@ -6662,7 +7698,7 @@ local function preloadAndHydrateAsync()
 			return
 		end
 		pcall(function()
-			GameBridge:GetSharedData(relPath, true, 0.4)
+			GameBridge:GetSharedData(relPath, true, 1.0)
 		end)
 	end
 
