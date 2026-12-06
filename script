@@ -5444,6 +5444,8 @@ local PVECombat = (function()
 		autoBlockUntil = 0,
 		blockHoldStartAt = 0,
 		blockCooldownUntil = 0,
+		autoBlockLookPos = nil :: Vector3?,
+		autoBlockReason = "",
 		inLowHpRetreat = false,
 		inAirWeave = false,
 		airWeaveUntil = 0,
@@ -5922,6 +5924,47 @@ local PVECombat = (function()
 		local cappedOriginY = math.min(originPos.Y, groundY + 34)
 		local safeY = math.clamp(math.max(groundY + minH, cappedOriginY + 16), groundY + 4, groundY + 75)
 		return Vector3.new(picked.X, safeY, picked.Z)
+	end
+
+	function sp.compute3DPerpEvade(originPos: Vector3, rayDir: Vector3, groundY: number, sideOffset: number, myPos: Vector3): Vector3
+		local dir = (rayDir.Magnitude > 0.01) and rayDir.Unit or Vector3.new(0, 0, -1)
+		local xz = Vector3.new(dir.X, 0, dir.Z)
+		if xz.Magnitude < 0.08 then
+			xz = Vector3.new(myPos.X - originPos.X, 0, myPos.Z - originPos.Z)
+			if xz.Magnitude < 0.08 then
+				xz = Vector3.new(1, 0, 0)
+			else
+				xz = xz.Unit
+			end
+		else
+			xz = xz.Unit
+		end
+		local toMeXZ = Vector3.new(myPos.X - originPos.X, 0, myPos.Z - originPos.Z)
+		local along = math.clamp(toMeXZ:Dot(xz), -12, 72)
+		local baseXZ = Vector3.new(originPos.X + xz.X * along, 0, originPos.Z + xz.Z * along)
+		local p1 = Vector3.new(-xz.Z, 0, xz.X)
+		local p2 = -p1
+		local cand1 = baseXZ + p1 * sideOffset
+		local cand2 = baseXZ + p2 * sideOffset
+		local picked = cand1
+		if rt.arenaCenter then
+			local d1 = Vector3.new(cand1.X - rt.arenaCenter.X, 0, cand1.Z - rt.arenaCenter.Z).Magnitude
+			local d2 = Vector3.new(cand2.X - rt.arenaCenter.X, 0, cand2.Z - rt.arenaCenter.Z).Magnitude
+			picked = (d2 < d1) and cand2 or cand1
+			local fromC = Vector3.new(picked.X - rt.arenaCenter.X, 0, picked.Z - rt.arenaCenter.Z)
+			if fromC.Magnitude > 118 then
+				local clamped = fromC.Unit * 118
+				picked = Vector3.new(rt.arenaCenter.X + clamped.X, 0, rt.arenaCenter.Z + clamped.Z)
+			end
+		else
+			local m1 = (cand1 - Vector3.new(myPos.X, 0, myPos.Z)).Magnitude
+			local m2 = (cand2 - Vector3.new(myPos.X, 0, myPos.Z)).Magnitude
+			picked = (m2 < m1) and cand2 or cand1
+		end
+		-- Opposite vertical escape: if beam/orb aims up or is elevated/air-evading, drop UNDER + sideways; if low/flat, hop +22y sideways
+		local aimUpOrHigh = (dir.Y > 0.16) or (originPos.Y > groundY + 14) or (myPos.Y > groundY + 18)
+		local safeY = aimUpOrHigh and (groundY + 3.5) or (groundY + 22)
+		return Vector3.new(picked.X, math.clamp(safeY, groundY + 2.5, groundY + 48), picked.Z)
 	end
 
 	local function detectActiveMapKind(target: any): string
@@ -8317,7 +8360,7 @@ local PVECombat = (function()
 		return false
 	end
 
-	local function detectGojoBlockCue(myChar: Model, hrp: BasePart, target: any, now: number): (boolean, string)
+	local function detectGojoBlockCue(myChar: Model, hrp: BasePart, target: any, now: number): (boolean, string, Vector3?)
 		local pg = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
 		if pg then
 			local cueGui = pg:FindFirstChild("TutorialMoveCue")
@@ -8326,7 +8369,7 @@ local PVECombat = (function()
 					if desc:IsA("TextLabel") and desc.Visible then
 						local low = string.lower(desc.Text or "")
 						if string.find(low, "block", 1, true) ~= nil then
-							return true, "Blocking Gojo Blue Cue!"
+							return true, "Blocking Gojo Blue Cue!", nil
 						end
 					end
 				end
@@ -8335,20 +8378,20 @@ local PVECombat = (function()
 
 		for _, desc in ipairs(hrp:GetDescendants()) do
 			if desc:IsA("Sound") and desc.Name == "GojoMaxBlueCharge" and desc.IsPlaying then
-				return true, "Blocking Blue Charge!"
+				return true, "Blocking Blue Charge!", nil
 			elseif desc:IsA("Attachment") and desc.Name == "Mark" and desc:FindFirstChild("Approach") ~= nil then
-				return true, "Blocking DebrisBall Mark!"
+				return true, "Blocking DebrisBall Mark!", nil
 			elseif (desc.Name == "Crackle" or desc.Name == "Lock") and desc:IsA("Attachment") then
 				for _, em in ipairs(desc:GetDescendants()) do
 					if em:IsA("ParticleEmitter") and em.Enabled then
-						return true, "Blocking DebrisBall Mark!"
+						return true, "Blocking DebrisBall Mark!", nil
 					end
 				end
 			end
 		end
 
 		if rt.activeMapKind ~= "Gojo" then
-			return false, ""
+			return false, "", nil
 		end
 
 		local hasRedReturnHighlight = false
@@ -8362,21 +8405,34 @@ local PVECombat = (function()
 			end
 		end
 
+		local fxFolder = Workspace:FindFirstChild("Effects")
 		if fxFolder then
 			local myPos = hrp.Position
+			local bestBoltPos: Vector3? = nil
+			local bestBoltDist = 24
 			for _, ch in ipairs(fxFolder:GetChildren()) do
 				local cn = ch.Name
 				if cn == "WeeklyGojoDebrisBallMark" then
 					local p = getInstanceWorldPos(ch)
 					if p and (p - myPos).Magnitude <= 34 then
-						return true, "Blocking Gojo Blue Pull!"
+						return true, "Blocking Gojo Blue Pull!", nil
 					end
-				elseif hasRedReturnHighlight and (cn == "WeeklyBossBolt" or cn == "WeeklyBossReversalRedOrb") then
-					local p = getInstanceWorldPos(ch)
-					if p and (p - myPos).Magnitude <= 32 then
-						return true, "Blocking Homing Red Return!"
+				elseif cn == "WeeklyBossBolt" or cn == "WeeklyBossReversalRedOrb" then
+					local isReturnOrb = hasRedReturnHighlight or (ch:FindFirstChildWhichIsA("Trail", true) ~= nil)
+					if isReturnOrb then
+						local p = getInstanceWorldPos(ch)
+						if p then
+							local d = (p - myPos).Magnitude
+							if d <= bestBoltDist then
+								bestBoltDist = d
+								bestBoltPos = p
+							end
+						end
 					end
 				end
+			end
+			if bestBoltPos then
+				return true, "Blocking Homing Red Return!", bestBoltPos
 			end
 		end
 
@@ -8388,14 +8444,14 @@ local PVECombat = (function()
 					for _, tr in ipairs(tracks) do
 						local tLow = string.lower(tr.Name or "")
 						if tLow == "gojopullidle" then
-							return true, "Blocking Gojo Pull Hold!"
+							return true, "Blocking Gojo Pull Hold!", nil
 						end
 					end
 				end
 			end
 		end
 
-		return false, ""
+		return false, "", nil
 	end
 
 	local function hasActiveVisualEmitter(inst: Instance, requireAny: boolean?): boolean
@@ -8432,8 +8488,24 @@ local PVECombat = (function()
 		local hasHollowPurple = false
 		local sawBurstFinishVfx = false
 		local purplePos: Vector3? = nil
+		local purpleDir: Vector3? = nil
 		local lanePos: Vector3? = nil
 		local laneDir: Vector3? = nil
+		local purple200BeamPos: Vector3? = nil
+		local purple200BeamDir: Vector3? = nil
+		local redReturnPos: Vector3? = nil
+		local redReturnDir: Vector3? = nil
+		local redReturnDist = math.huge
+		local myChar = LocalPlayer and LocalPlayer.Character
+		local hasRedReturnHighlight = false
+		if myChar then
+			for _, mc in ipairs(myChar:GetChildren()) do
+				if mc:IsA("Highlight") and mc.OutlineColor.R > 0.85 and mc.OutlineColor.G < 0.35 and mc.OutlineColor.B < 0.35 then
+					hasRedReturnHighlight = true
+					break
+				end
+			end
+		end
 		local coverPos: Vector3? = nil
 		local coverDist = math.huge
 		local dangerPos: Vector3? = nil
@@ -8455,8 +8527,23 @@ local PVECombat = (function()
 						end
 					end
 				-- Post-burst UnlimitedPurple VFX (spawned AFTER detonation! Never trigger sky evade on these!)
-				elseif n == "WeeklyBossHollowPurple200" or n == "WeeklyGojoPurpleShell" or n == "WeeklyGojoPurpleDust" or n == "WeeklyGojoPurpleAsh" or n == "WeeklyGojoPurpleLight" then
+				elseif n == "WeeklyGojoPurpleShell" or n == "WeeklyGojoPurpleDust" or n == "WeeklyGojoPurpleAsh" or n == "WeeklyGojoPurpleLight" then
 					sawBurstFinishVfx = true
+				elseif n == "WeeklyBossHollowPurple200" then
+					-- Used BOTH in UnlimitedPurple post-burst AND PurpleLane moving beam! Disambiguated below via sawBurstFinishVfx/cover/ray
+					if ch:IsA("BasePart") and hasActiveVisualEmitter(ch, true) then
+						local lDir3D = ch.CFrame.LookVector
+						if lDir3D.Magnitude > 0.05 then
+							lDir3D = lDir3D.Unit
+							local toMe = myPos - ch.Position
+							local fwd = toMe:Dot(lDir3D)
+							local closestPt = ch.Position + lDir3D * math.clamp(fwd, 0, 120)
+							if fwd >= -12 and (myPos - closestPt).Magnitude <= 26 then
+								purple200BeamPos = ch.Position
+								purple200BeamDir = lDir3D
+							end
+						end
+					end
 				-- Pre-burst UnlimitedPurple markers (while charging/collapsing BEFORE burst)
 				elseif n == "WeeklyGojoMaxBlue" then
 					if hasActiveVisualEmitter(ch, true) then
@@ -8472,25 +8559,57 @@ local PVECombat = (function()
 						purplePos = getInstanceWorldPos(ch) or purplePos
 					end
 				elseif n == "WeeklyBossHollowPurple" or n == "HollowPurple" then
+					-- BouncingPurple (Scale=0.5, Speed=95, can bounce into the sky!) -> Full 3D ray + sphere check!
 					if hasActiveVisualEmitter(ch, true) then
 						local pp = getInstanceWorldPos(ch)
-						if pp and Vector3.new(pp.X - myPos.X, 0, pp.Z - myPos.Z).Magnitude <= 22 and math.abs(pp.Y - groundY) <= 32 then
-							hasHollowPurple = true
-							purplePos = pp
-							dangerHeight = 26
+						if pp then
+							local d3D = (pp - myPos).Magnitude
+							local hitRay = false
+							local lDir3D = ch:IsA("BasePart") and ch.CFrame.LookVector or Vector3.zero
+							if lDir3D.Magnitude > 0.05 then
+								lDir3D = lDir3D.Unit
+								local toMe = myPos - pp
+								local fwd = toMe:Dot(lDir3D)
+								local closestPt = pp + lDir3D * math.clamp(fwd, 0, 72)
+								if fwd >= -6 and fwd <= 72 and (myPos - closestPt).Magnitude <= 20 then
+									hitRay = true
+								end
+							end
+							if d3D <= 46 or hitRay then
+								hasHollowPurple = true
+								purplePos = pp
+								purpleDir = (lDir3D.Magnitude > 0.05) and lDir3D or ((myPos - pp).Magnitude > 0.5 and (myPos - pp).Unit or Vector3.new(1, 0, 0))
+								dangerHeight = 26
+							end
+						end
+					end
+				elseif n == "WeeklyBossBolt" then
+					-- Wave 3 Gojo RedReturn homing orbs (have Trail child or targetCrimsonHighlight): Speed=55, TurnRate=2.4, BlackFlash=80!
+					local isReturnOrb = hasRedReturnHighlight or (ch:FindFirstChildWhichIsA("Trail", true) ~= nil)
+					if isReturnOrb and hasActiveVisualEmitter(ch, true) then
+						local bp = getInstanceWorldPos(ch)
+						if bp then
+							local d3D = (bp - myPos).Magnitude
+							if d3D <= 42 and d3D < redReturnDist then
+								redReturnDist = d3D
+								redReturnPos = bp
+								local bDir = ch:IsA("BasePart") and ch.CFrame.LookVector or Vector3.zero
+								redReturnDir = (bDir.Magnitude > 0.05) and bDir.Unit or ((myPos - bp).Magnitude > 0.5 and (myPos - bp).Unit or Vector3.new(0, 0, 1))
+							end
 						end
 					end
 				elseif n == "Lane" and ch:IsA("BasePart") then
-					local lDirXZ = Vector3.new(ch.CFrame.LookVector.X, 0, ch.CFrame.LookVector.Z)
-					if lDirXZ.Magnitude >= 0.05 then
-						lDirXZ = lDirXZ.Unit
-						local toMe = Vector3.new(myPos.X - ch.Position.X, 0, myPos.Z - ch.Position.Z)
-						local fwd = toMe:Dot(lDirXZ)
-						local perp = math.abs(toMe:Cross(lDirXZ).Y)
-						if fwd >= -8 and perp <= 17.5 then
+					local lDir3D = ch.CFrame.LookVector
+					if lDir3D.Magnitude >= 0.05 then
+						lDir3D = lDir3D.Unit
+						local toMe = myPos - ch.Position
+						local fwd3 = toMe:Dot(lDir3D)
+						local closestPt = ch.Position + lDir3D * math.clamp(fwd3, 0, 160)
+						local perp3 = (myPos - closestPt).Magnitude
+						if fwd3 >= -8 and perp3 <= 24 then
 							hasHollowPurple = true
 							lanePos = ch.Position
-							laneDir = lDirXZ
+							laneDir = lDir3D
 						end
 					end
 				elseif n == "WeeklyGojoCoverShade" then
@@ -8649,9 +8768,15 @@ local PVECombat = (function()
 			-- Ignore residual Purple nuke / fade visuals right after wall detonation finishes
 			hasPurpleNuke = false
 			coverPos = nil
-			if not lanePos then
+			purple200BeamPos = nil
+			if not lanePos and not purplePos then
 				hasHollowPurple = false
 			end
+		elseif purple200BeamPos and purple200BeamDir and not sawBurstFinishVfx and not lanePos then
+			-- Lone moving WeeklyBossHollowPurple200 (no Shell/Dust/Ash/Light) = active PurpleLane projectile!
+			lanePos = purple200BeamPos
+			laneDir = purple200BeamDir
+			hasHollowPurple = true
 		end
 
 		local hasLivingSlabs = (slabsFolder ~= nil and #slabsFolder:GetChildren() > 0)
@@ -8692,6 +8817,7 @@ local PVECombat = (function()
 				rt.cachedGojoHazard = {
 					isLethalNuke = true,
 					isHollowPurple = true,
+					isPriorityEvade = true,
 					useCover = true,
 					groundOrbit = false,
 					pos = Vector3.new(coverPos.X, sy, coverPos.Z),
@@ -8701,40 +8827,58 @@ local PVECombat = (function()
 				rt.cachedGojoHazard = {
 					isLethalNuke = false,
 					isHollowPurple = true,
+					isPriorityEvade = true,
 					useCover = false,
 					groundOrbit = false,
-					pos = computePerpFlankPos(lanePos, laneDir, groundY, 16, 22, myPos),
-					reason = "Sidestepping Purple Beam (90°)!",
+					pos = sp.compute3DPerpEvade(lanePos, laneDir, groundY, 36, myPos),
+					reason = "Sidestepping Sky/Ground Purple Beam!",
 				}
 			elseif purplePos and not hasPurpleNuke then
+				local pDir = purpleDir or ((bossPos and target and target.root) and target.root.CFrame.LookVector or Vector3.new(1, 0, 0))
 				rt.cachedGojoHazard = {
 					isLethalNuke = false,
 					isHollowPurple = true,
+					isPriorityEvade = true,
 					useCover = false,
 					groundOrbit = false,
-					pos = computePerpFlankPos(purplePos, (bossPos and target and target.root) and target.root.CFrame.LookVector or Vector3.new(1, 0, 0), groundY, 26, 22, myPos),
-					reason = "Hopping Bouncing Purple!",
+					pos = sp.compute3DPerpEvade(purplePos, pDir, groundY, 36, myPos),
+					reason = "3D Evade: Bouncing Purple!",
 				}
 			elseif bossPos and target and target.root then
 				rt.cachedGojoHazard = {
 					isLethalNuke = hasPurpleNuke,
 					isHollowPurple = true,
+					isPriorityEvade = true,
 					useCover = false,
 					groundOrbit = false,
-					pos = computePerpFlankPos(bossPos, target.root.CFrame.LookVector, groundY, GOJO_PURPLE_EVADE_HEIGHT, 48, myPos),
-					reason = hasPurpleNuke and "Evading 200% Purple (+60y Flank)!" or "Evading Hollow Purple (+60y)!",
+					pos = sp.compute3DPerpEvade(bossPos, target.root.CFrame.LookVector, groundY, 44, myPos),
+					reason = hasPurpleNuke and "Evading 200% Purple (Flank)!" or "Evading Hollow Purple Beam!",
 				}
 			else
 				local awayFrom = purplePos or bossPos or myPos
 				rt.cachedGojoHazard = {
 					isLethalNuke = hasPurpleNuke,
 					isHollowPurple = true,
+					isPriorityEvade = true,
 					useCover = false,
 					groundOrbit = false,
 					pos = computeSafeEvadePos(awayFrom, groundY, GOJO_PURPLE_EVADE_HEIGHT, 52, myPos, 130),
 					reason = "Evading Hollow Purple (+60y)!",
 				}
 			end
+			return rt.cachedGojoHazard
+		end
+
+		if redReturnPos and redReturnDir then
+			rt.cachedGojoHazard = {
+				isLethalNuke = false,
+				isHollowPurple = false,
+				isPriorityEvade = true,
+				useCover = false,
+				groundOrbit = false,
+				pos = sp.compute3DPerpEvade(redReturnPos, redReturnDir, groundY, 54, myPos),
+				reason = "Juking RedReturn (No Black Flash!)",
+			}
 			return rt.cachedGojoHazard
 		end
 
@@ -8939,7 +9083,8 @@ local PVECombat = (function()
 				setM1State(false)
 			end
 			local lookTarget = Vector3.new(anchorPos.X + 0.01, gojoHazard.pos.Y, anchorPos.Z + 1)
-			teleportZeroVel(hrp, CFrame.lookAt(gojoHazard.pos, lookTarget), not gojoHazard.useCover)
+			local needHover = (not gojoHazard.useCover) and (gojoHazard.pos.Y > (groundY + 8))
+			teleportZeroVel(hrp, CFrame.lookAt(gojoHazard.pos, lookTarget), needHover)
 			rt.modeLabel = gojoHazard.reason
 			return
 		end
@@ -8970,41 +9115,66 @@ local PVECombat = (function()
 		end
 
 		if cfg.AutoFarm then
-			local shouldBlock, blockReason = detectGojoBlockCue(char, hrp, target, now)
+			local shouldBlock, blockReason, blockLookPos = detectGojoBlockCue(char, hrp, target, now)
 			if shouldBlock and now >= (rt.blockCooldownUntil or 0) then
-				rt.autoBlockUntil = math.max(rt.autoBlockUntil, now + 0.22)
+				rt.autoBlockUntil = math.max(rt.autoBlockUntil, now + 0.25)
+				rt.autoBlockLookPos = blockLookPos
+				rt.autoBlockReason = blockReason
 				rt.lastAction = blockReason
 			end
-			local timedOutHold = (rt.blockingActive and rt.blockHoldStartAt > 0 and (now - rt.blockHoldStartAt) > 1.45)
+			local maxHoldSec = (rt.autoBlockLookPos ~= nil) and 3.6 or 1.45
+			local timedOutHold = (rt.blockingActive and rt.blockHoldStartAt > 0 and (now - rt.blockHoldStartAt) > maxHoldSec)
 			if now < rt.autoBlockUntil and not timedOutHold then
 				clearSkillCommitInsurance()
 				if rt.m1Active then
 					setM1State(false)
 				end
-				if target and target.root then
-					local bPos = target.root.Position
-					local flat = Vector3.new(hrp.Position.X - bPos.X, 0, hrp.Position.Z - bPos.Z)
+				local facePos = rt.autoBlockLookPos or (target and target.root and target.root.Position or nil)
+				if facePos then
+					local flat = Vector3.new(hrp.Position.X - facePos.X, 0, hrp.Position.Z - facePos.Z)
 					local holdPos: Vector3
-					if flat.Magnitude < 6 or flat.Magnitude > 22 then
+					if rt.autoBlockLookPos ~= nil then
+						local gy = math.clamp(hrp.Position.Y, groundY + 2.2, groundY + 40)
+						holdPos = Vector3.new(hrp.Position.X, gy, hrp.Position.Z)
+					elseif flat.Magnitude < 6 or flat.Magnitude > 22 then
 						local dir = flat.Magnitude > 0.2 and flat.Unit or Vector3.new(0, 0, 1)
-						holdPos = Vector3.new(bPos.X + dir.X * 10, groundY + 2.5, bPos.Z + dir.Z * 10)
+						holdPos = Vector3.new(facePos.X + dir.X * 10, groundY + 2.5, facePos.Z + dir.Z * 10)
 					else
 						holdPos = Vector3.new(hrp.Position.X, groundY + 2.5, hrp.Position.Z)
 					end
-					teleportZeroVel(hrp, CFrame.lookAt(holdPos, Vector3.new(bPos.X, holdPos.Y, bPos.Z)), false)
+					teleportZeroVel(hrp, CFrame.lookAt(holdPos, Vector3.new(facePos.X, holdPos.Y, facePos.Z)), holdPos.Y > (groundY + 7))
 				end
 				setBlockState(true)
-				rt.modeLabel = "Auto Blocking Gojo Blue!"
+				rt.modeLabel = (rt.autoBlockReason ~= "") and rt.autoBlockReason or "Auto Blocking Gojo Move!"
 				return
 			elseif rt.blockingActive then
 				if timedOutHold then
-					rt.blockCooldownUntil = now + 0.40
+					rt.blockCooldownUntil = now + ((rt.autoBlockLookPos ~= nil) and 0.08 or 0.40)
 				end
 				setBlockState(false)
 				rt.autoBlockUntil = 0
+				rt.autoBlockLookPos = nil
+				rt.autoBlockReason = ""
 			end
 		elseif rt.blockingActive then
 			setBlockState(false)
+			rt.autoBlockLookPos = nil
+			rt.autoBlockReason = ""
+		end
+
+		if gojoHazard and gojoHazard.isPriorityEvade and (not bossDomain or not bossDomain.inClash) then
+			clearSkillCommitInsurance()
+			if rt.blockingActive then
+				setBlockState(false)
+			end
+			if rt.m1Active then
+				setM1State(false)
+			end
+			local lookTarget = Vector3.new(anchorPos.X + 0.01, gojoHazard.pos.Y, anchorPos.Z + 1)
+			local needHover = (not gojoHazard.useCover) and (gojoHazard.pos.Y > (groundY + 8))
+			teleportZeroVel(hrp, CFrame.lookAt(gojoHazard.pos, lookTarget), needHover)
+			rt.modeLabel = gojoHazard.reason
+			return
 		end
 
 		if cfg.AutoFarm and now >= (rt.purpleBurstDoneUntil or 0) then
@@ -9452,6 +9622,8 @@ local PVECombat = (function()
 				rt.m1Active = false
 				rt.blockingActive = false
 				rt.autoBlockUntil = 0
+				rt.autoBlockLookPos = nil
+				rt.autoBlockReason = ""
 				rt.blockHoldStartAt = 0
 				rt.blockCooldownUntil = 0
 				rt.skillSlotCursor = 1
@@ -9548,6 +9720,8 @@ local PVECombat = (function()
 			rt.wasUsingPurpleCover = false
 			rt.cachedGojoHazard = nil
 			rt.autoBlockUntil = 0
+			rt.autoBlockLookPos = nil
+			rt.autoBlockReason = ""
 			rt.blockCooldownUntil = 0
 			rt.gearBackoffUntil = 0
 			table.clear(rt.slotFailUntil)
