@@ -883,7 +883,9 @@ function ZeroSnowUILib:CreateWindow(config)
 				return holder and holder:FindFirstChild(oldName)
 			end)
 			if okFind and oldGui then
-				oldGui:Destroy()
+				pcall(function()
+					oldGui:Destroy()
+				end)
 			end
 		end
 	end
@@ -902,8 +904,20 @@ function ZeroSnowUILib:CreateWindow(config)
 	screenGui.DisplayOrder = displayOrder
 	screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	screenGui:SetAttribute("KeepDuringLoadingScreen", true)
-	protectGuiIfSupported(screenGui)
-	screenGui.Parent = guiParent
+	pcall(protectGuiIfSupported, screenGui)
+	if guiParent then
+		pcall(function()
+			screenGui.Parent = guiParent
+		end)
+	end
+	if not screenGui.Parent then
+		local pgFallback = PlayerGui or (LocalPlayer and (LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 5)))
+		if pgFallback then
+			pcall(function()
+				screenGui.Parent = pgFallback
+			end)
+		end
+	end
 
 	local isolationHidden = false
 	local syntheticClickBlockedUntil = 0
@@ -5926,6 +5940,9 @@ local PVECombat = (function()
 		return Vector3.new(picked.X, safeY, picked.Z)
 	end
 
+	-- Smart Specials namespace must exist before any sp.* definition (boot order)
+	local sp = {}
+
 	function sp.compute3DPerpEvade(originPos: Vector3, rayDir: Vector3, groundY: number, sideOffset: number, myPos: Vector3): Vector3
 		local dir = (rayDir.Magnitude > 0.01) and rayDir.Unit or Vector3.new(0, 0, -1)
 		local xz = Vector3.new(dir.X, 0, dir.Z)
@@ -6310,8 +6327,6 @@ local PVECombat = (function()
 		return (not UserInputService.KeyboardEnabled) and (not UserInputService.MouseEnabled)
 	end
 
-	local sp = {}
-
 	sp.COMMIT_SPECS = {
 		DismantleNet = { sec = 1.15, ceSec = 4.25, minSec = 0.28, ceMinSec = 0.55, ignoreEarlyHp = true, aimMode = "Face3D", range = 80, keepGrounded = false },
 		Divinity = { sec = 0.85, ceSec = 11.2, minSec = 0.25, ceMinSec = 0.65, ignoreEarlyHp = true, aimMode = "Face3D", range = 90, keepGrounded = false },
@@ -6442,10 +6457,14 @@ local PVECombat = (function()
 		local lookup = isPurple200 and "HollowPurple200" or skillName
 		local spec = sp.COMMIT_SPECS[lookup]
 		if spec then
+			local earlyHpFlag = spec.ignoreEarlyHp
+			if useCE and spec.ceIgnoreEarlyHp ~= nil then
+				earlyHpFlag = spec.ceIgnoreEarlyHp
+			end
 			return {
 				sec = useCE and (spec.ceSec or spec.sec) or spec.sec,
 				minSec = useCE and (spec.ceMinSec or spec.minSec) or spec.minSec,
-				ignoreEarlyHp = useCE and (if spec.ceIgnoreEarlyHp ~= nil then spec.ceIgnoreEarlyHp else spec.ignoreEarlyHp) or spec.ignoreEarlyHp,
+				ignoreEarlyHp = earlyHpFlag,
 				aimMode = useCE and (spec.ceAimMode or spec.aimMode) or spec.aimMode,
 				range = spec.range or 45,
 				keepGrounded = spec.keepGrounded == true,
@@ -7986,10 +8005,12 @@ local PVECombat = (function()
 		local bestPart: BasePart? = nil
 		local bestDist = healsOnly and 150 or 135
 		for _, obj in ipairs(dropsFolder:GetChildren()) do
-			local p: BasePart? = if obj:IsA("BasePart")
-				then obj
-				elseif obj:IsA("Model") then (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart"))
-				else nil
+			local p: BasePart? = nil
+			if obj:IsA("BasePart") then
+				p = obj
+			elseif obj:IsA("Model") then
+				p = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+			end
 			if p and p.Position.Y > -420 then
 				local lowDrop = string.lower(obj.Name)
 				local isHeal = (string.find(lowDrop, "med", 1, true) ~= nil) or (string.find(lowDrop, "wellspring", 1, true) ~= nil)
@@ -9838,7 +9859,12 @@ end)()
 
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
-local VirtualUser = game:GetService("VirtualUser")
+local okVu, VirtualUser = pcall(function()
+	return game:GetService("VirtualUser")
+end)
+if not okVu then
+	VirtualUser = nil :: any
+end
 
 local COLOR_OK = Color3.fromRGB(52, 211, 153)
 local COLOR_WARN = Color3.fromRGB(251, 191, 36)
@@ -9988,10 +10014,9 @@ local function loadPersistedFeatures()
 end
 
 loadPersistedFeatures()
-applyFeatureStatesToModules()
 
 local idledConn: RBXScriptConnection? = nil
-if Players.LocalPlayer then
+if Players.LocalPlayer and VirtualUser then
 	idledConn = Players.LocalPlayer.Idled:Connect(function()
 		if monitorActive and featureStates.AntiAFK then
 			pcall(function()
@@ -10130,7 +10155,7 @@ local function initWorkspaceFolder()
 	syncWorkspaceFolderState()
 end
 
-initWorkspaceFolder()
+pcall(initWorkspaceFolder)
 
 local function buildTabSafe(Tab: any, tabName: string, builder: (any) -> ())
 	local okTab, errTab = xpcall(function()
@@ -10310,7 +10335,7 @@ local function resetAllFeaturesToDefault(reason: string?)
 		end
 	end
 
-	initWorkspaceFolder()
+	pcall(initWorkspaceFolder)
 	refreshActiveTabStatus(Window:GetActiveTabName())
 
 	_isResetting = false
@@ -10335,6 +10360,7 @@ buildTabSafe(tabSettings, "Settings", function(Tab)
 end)
 
 GameBridge:SetUiBuildMode(false)
+pcall(applyFeatureStatesToModules)
 
 --====================================================
 -- ASYNC PRELOAD & HYDRATION
@@ -10468,7 +10494,8 @@ task.spawn(function()
 			end
 		end
 		if monitorActive and Window:IsVisible() and not Window:IsMinimized() then
-			if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+			local okMb, isDown = pcall(UserInputService.IsMouseButtonPressed, UserInputService, Enum.UserInputType.MouseButton1)
+			if not (okMb and isDown) then
 				refreshActiveTabStatus(Window:GetActiveTabName())
 			end
 		end
